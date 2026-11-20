@@ -1,0 +1,57 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Downloaded data, raw files, embeddings and database dumps
+data/
+*.ndjson
+*.ndjson.gz
+!testdata/**/*.ndjson.gz
+*.csv.gz
+*.f16
+*.f32
+*.npy
+*.npz
+*.parquet
+*.dump
+*.sql.gz
+snapshots/
+eval/.cache/
+
+# Go
+/radar
+/radar.exe
+/bin/
+*.test
+*.out
+cover.out
+coverage.html
+gremlins.json
+
+# Web
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+web/blob-report/
+*.tsbuildinfo
+
+# Python
+eval/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# Build artifacts
+sbom.cdx.json
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
