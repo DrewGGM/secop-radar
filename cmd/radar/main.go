@@ -20,6 +20,7 @@ import (
 	"secop-radar/internal/httpapi"
 	"secop-radar/internal/ingest"
 	"secop-radar/internal/platform"
+	"secop-radar/internal/search"
 	"secop-radar/internal/socrata"
 )
 
@@ -31,7 +32,9 @@ subcomandos:
   ingest    --dataset tenders (--since <fecha> | --from-raw <dir>)
             trae los procesos publicados o actualizados desde <fecha>
             (AAAA-MM-DD o RFC 3339), o reconstruye las tablas desde los
-            archivos crudos de <dir> sin llamar a la API`
+            archivos crudos de <dir> sin llamar a la API
+  index     indexa el título y la descripción de los procesos para la
+            búsqueda léxica`
 
 // shutdownGrace leaves in-flight requests time to finish when the platform
 // stops the container.
@@ -50,6 +53,7 @@ var commands = map[string]func(args []string) (action, error){
 	"serve":   noArgs(serve),
 	"migrate": noArgs(migrate),
 	"ingest":  parseIngest,
+	"index":   noArgs(index),
 }
 
 // run returns the process exit code: 1 for a runtime or configuration error,
@@ -193,6 +197,17 @@ func runIngest(cfg platform.Config, o ingest.Options) error {
 		}
 		slog.Info("ingest finished", slog.String("run_id", rep.RunID.String()), slog.String("dataset", string(o.Dataset)),
 			slog.Int("rows_seen", rep.RowsSeen), slog.Int("rows_changed", rep.RowsChanged))
+		return nil
+	})
+}
+
+func index(cfg platform.Config) error {
+	return withDB(cfg, func(ctx context.Context, pool *pgxpool.Pool) error {
+		n, err := search.NewIndexer(pool).Sync(ctx)
+		if err != nil {
+			return err
+		}
+		slog.Info("index finished", slog.Int("documents_linked", n))
 		return nil
 	})
 }

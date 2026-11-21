@@ -22,8 +22,8 @@ type Config struct {
 	DatabaseURL string
 	// Deployment is "lab" (full corpus, author's machine) or "demo" (public slice).
 	Deployment string
-	// Snapshot is the instant that will freeze "now" for reproducible evaluation
-	// once platform.Clock exists (T-005); nil means the wall clock.
+	// Snapshot is the instant at which NewClock freezes "now" for reproducible
+	// evaluation (ADR-0007); nil means the wall clock.
 	Snapshot *time.Time
 	LogLevel slog.Level
 	// SocrataBaseURL is the only origin the SODA client talks to (TH-04).
