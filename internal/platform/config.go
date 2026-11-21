@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -23,6 +25,12 @@ type Config struct {
 	// Snapshot freezes "now" for reproducible evaluation; nil means the wall clock.
 	Snapshot *time.Time
 	LogLevel slog.Level
+	// SocrataBaseURL is the only origin the SODA client talks to (TH-04).
+	SocrataBaseURL string
+	// SocrataAppToken is optional; without it requests share the per-IP quota.
+	SocrataAppToken string
+	// Datasets maps tenders, contracts, bids and suppliers to datos.gov.co ids.
+	Datasets map[string]string
 }
 
 const (
@@ -31,7 +39,23 @@ const (
 	envDeployment  = "RADAR_DEPLOYMENT"
 	envSnapshot    = "RADAR_SNAPSHOT"
 	envLogLevel    = "RADAR_LOG_LEVEL"
+
+	envSocrataBaseURL  = "RADAR_SOCRATA_BASE_URL"
+	envSocrataAppToken = "RADAR_SOCRATA_APP_TOKEN" //nolint:gosec // a variable name, not a credential
 )
+
+const defaultSocrataBaseURL = "https://www.datos.gov.co"
+
+// datasetVars defaults to the SECOP II datasets of docs/data-sources.md §1, so
+// an .env without them still points at the right source.
+var datasetVars = []struct{ key, env, fallback string }{
+	{"tenders", "RADAR_DATASET_TENDERS", "p6dx-8zbt"},
+	{"contracts", "RADAR_DATASET_CONTRACTS", "jbjy-vk9h"},
+	{"bids", "RADAR_DATASET_BIDS", "hgi6-6wh3"},
+	{"suppliers", "RADAR_DATASET_SUPPLIERS", "qmzu-gj57"},
+}
+
+var datasetIDPattern = regexp.MustCompile(`^[a-z0-9]{4}-[a-z0-9]{4}$`)
 
 // Load reads and validates every RADAR_* variable. It reports all invalid
 // variables at once so a misconfigured deploy is fixed in one round.
@@ -54,6 +78,7 @@ func Load() (Config, error) {
 	collect(err)
 	cfg.LogLevel, err = parseLogLevel(lookup(envLogLevel, "info"))
 	collect(err)
+	errs = append(errs, loadSource(&cfg)...)
 	if len(errs) > 0 {
 		return Config{}, fmt.Errorf("configuración inválida: %w", errors.Join(errs...))
 	}
@@ -67,6 +92,49 @@ func lookup(name, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func loadSource(cfg *Config) []error {
+	var errs []error
+	cfg.SocrataBaseURL = lookup(envSocrataBaseURL, defaultSocrataBaseURL)
+	if err := validateSocrataBaseURL(cfg.SocrataBaseURL); err != nil {
+		errs = append(errs, err)
+	}
+	cfg.SocrataAppToken = os.Getenv(envSocrataAppToken)
+	if err := validateAppToken(cfg.SocrataAppToken); err != nil {
+		errs = append(errs, err)
+	}
+	cfg.Datasets = make(map[string]string, len(datasetVars))
+	for _, d := range datasetVars {
+		id := lookup(d.env, d.fallback)
+		if !datasetIDPattern.MatchString(id) {
+			errs = append(errs, fmt.Errorf("%s=%q no es un identificador de conjunto de datos.gov.co (por ejemplo %s)", d.env, id, d.fallback))
+		}
+		cfg.Datasets[d.key] = id
+	}
+	return errs
+}
+
+// validateSocrataBaseURL demands an https origin: the client sends the app
+// token to it and trusts what it answers. The value is not echoed because a
+// mistaken URL could carry credentials.
+func validateSocrataBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("%s debe ser un origen https sin ruta, credenciales ni consulta (por ejemplo %s)", envSocrataBaseURL, defaultSocrataBaseURL)
+	}
+	return nil
+}
+
+// validateAppToken catches copy-paste damage without ever echoing the token.
+func validateAppToken(token string) error {
+	for _, r := range token {
+		if r <= ' ' || r > '~' {
+			return fmt.Errorf("%s contiene espacios o caracteres no imprimibles", envSocrataAppToken)
+		}
+	}
+	return nil
 }
 
 func validateHTTPAddr(addr string) error {

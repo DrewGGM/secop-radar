@@ -2,12 +2,21 @@ package platform
 
 import (
 	"log/slog"
+	"maps"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
 const validDatabaseURL = "postgres://radar@localhost:54329/radar?sslmode=disable"
+
+var defaultDatasets = map[string]string{
+	"tenders":   "p6dx-8zbt",
+	"contracts": "jbjy-vk9h",
+	"bids":      "hgi6-6wh3",
+	"suppliers": "qmzu-gj57",
+}
 
 // setValidEnv sets every variable to a valid value so each test changes only
 // the one it is about.
@@ -18,6 +27,11 @@ func setValidEnv(t *testing.T) {
 	t.Setenv(envDeployment, "lab")
 	t.Setenv(envSnapshot, "")
 	t.Setenv(envLogLevel, "info")
+	t.Setenv(envSocrataBaseURL, "https://www.datos.gov.co")
+	t.Setenv(envSocrataAppToken, "")
+	for _, d := range datasetVars {
+		t.Setenv(d.env, d.fallback)
+	}
 }
 
 func TestLoadValidEnvironment(t *testing.T) {
@@ -26,8 +40,15 @@ func TestLoadValidEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	want := Config{HTTPAddr: ":8080", DatabaseURL: validDatabaseURL, Deployment: "lab", LogLevel: slog.LevelInfo}
-	if cfg != want {
+	want := Config{
+		HTTPAddr:       ":8080",
+		DatabaseURL:    validDatabaseURL,
+		Deployment:     "lab",
+		LogLevel:       slog.LevelInfo,
+		SocrataBaseURL: "https://www.datos.gov.co",
+		Datasets:       defaultDatasets,
+	}
+	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("Load = %+v, want %+v", cfg, want)
 	}
 }
@@ -42,6 +63,38 @@ func TestLoadDefaultsForEmptyOptionalVariables(t *testing.T) {
 	}
 	if cfg.HTTPAddr != ":8080" || cfg.LogLevel != slog.LevelInfo {
 		t.Fatalf("defaults = (%q, %v), want (\":8080\", INFO)", cfg.HTTPAddr, cfg.LogLevel)
+	}
+}
+
+func TestLoadDefaultsSourceForEmptyVariables(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv(envSocrataBaseURL, "")
+	for _, d := range datasetVars {
+		t.Setenv(d.env, "")
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SocrataBaseURL != defaultSocrataBaseURL || cfg.SocrataAppToken != "" {
+		t.Fatalf("source = (%q, %q), want (%q, \"\")", cfg.SocrataBaseURL, cfg.SocrataAppToken, defaultSocrataBaseURL)
+	}
+	if !maps.Equal(cfg.Datasets, defaultDatasets) {
+		t.Fatalf("Datasets = %v, want %v", cfg.Datasets, defaultDatasets)
+	}
+}
+
+func TestLoadReadsSourceOverrides(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv(envSocrataBaseURL, "https://datos.example.org/")
+	t.Setenv(envSocrataAppToken, "AbC123token")
+	t.Setenv("RADAR_DATASET_BIDS", "abcd-1234")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SocrataBaseURL != "https://datos.example.org/" || cfg.SocrataAppToken != "AbC123token" || cfg.Datasets["bids"] != "abcd-1234" {
+		t.Fatalf("source = (%q, %q, %q)", cfg.SocrataBaseURL, cfg.SocrataAppToken, cfg.Datasets["bids"])
 	}
 }
 
@@ -107,6 +160,15 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"http addr port out of range", envHTTPAddr, ":70000", []string{envHTTPAddr}},
 		{"database url missing", envDatabaseURL, "", []string{envDatabaseURL}},
 		{"database url malformed", envDatabaseURL, "postgres://radar:radar@localhost:notaport/radar", []string{envDatabaseURL}},
+		{"socrata url plain http", envSocrataBaseURL, "http://www.datos.gov.co", []string{envSocrataBaseURL, "https"}},
+		{"socrata url with path", envSocrataBaseURL, "https://www.datos.gov.co/resource", []string{envSocrataBaseURL}},
+		{"socrata url with query", envSocrataBaseURL, "https://www.datos.gov.co?x=1", []string{envSocrataBaseURL}},
+		{"socrata url without host", envSocrataBaseURL, "https://", []string{envSocrataBaseURL}},
+		{"socrata url unparsable", envSocrataBaseURL, "https://%zz", []string{envSocrataBaseURL}},
+		{"app token with space", envSocrataAppToken, "abc def", []string{envSocrataAppToken}},
+		{"app token with newline", envSocrataAppToken, "abc\n", []string{envSocrataAppToken}},
+		{"dataset id malformed", "RADAR_DATASET_TENDERS", "p6dx8zbt", []string{"RADAR_DATASET_TENDERS"}},
+		{"dataset id path traversal", "RADAR_DATASET_CONTRACTS", "../jbjy-vk9h", []string{"RADAR_DATASET_CONTRACTS"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,5 +211,20 @@ func TestLoadNeverEchoesDatabasePassword(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "s3cr3t-pw") {
 		t.Fatalf("error leaks the password: %q", err)
+	}
+}
+
+func TestLoadNeverEchoesSourceSecrets(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv(envSocrataBaseURL, "https://user:s3cr3t-pw@www.datos.gov.co")
+	t.Setenv(envSocrataAppToken, "s3cr3t-token with-space")
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load accepted credentials in the base URL and a damaged token")
+	}
+	for _, secret := range []string{"s3cr3t-pw", "s3cr3t-token"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error leaks %q: %q", secret, err)
+		}
 	}
 }
