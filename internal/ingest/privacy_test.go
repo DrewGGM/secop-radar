@@ -41,6 +41,12 @@ func TestScrubTextReplacesDocuments(t *testing.T) {
 		"cédula\u00a0de\u00a0ciudadanía 7654321": "cédula\u00a0de\u00a0ciudadanía [DOC]",
 		"C.C. 1'012.345.678 de Cali":             "C.C. [DOC] de Cali",
 		"C.C. 1\u2019012.345.678":                "C.C. [DOC]",
+		// A quantity right after the document must not make it too long to scrub.
+		"C.C. 1.012.345.678 120 días":      "C.C. [DOC] 120 días",
+		"C.C. 1.012.345.678\u00a0120 días": "C.C. [DOC]\u00a0120 días",
+		"C.C. 1.012.345.678'120 días":      "C.C. [DOC]'120 días",
+		"C.C. 1.012.345.678 100 horas":     "C.C. [DOC] 100 horas",
+		"NIT 900123456\u00a0-\u00a07":      "NIT [DOC]",
 	}
 	for in, want := range cases {
 		if got := ScrubText(in); got != want {

@@ -60,9 +60,10 @@ func ScrubText(s string) string {
 }
 
 // numberEnd scans the number that starts at i. A separator belongs to it only
-// when a group of exactly three digits follows, so a list such as
-// "12345678,98765432" or a year after the number ("1012345678 2021") does not
-// glue two numbers into one that is too long to be scrubbed.
+// when a group of exactly three digits follows and that group keeps the number
+// within maxDocDigits, so a list such as "12345678,98765432", a year after the
+// number ("1012345678 2021") or a quantity after it ("1.012.345.678 120 días")
+// does not glue two numbers into one that is too long to be scrubbed.
 func numberEnd(s string, i int) (end, digits int) {
 	for i < len(s) {
 		if isDigit(s[i]) {
@@ -71,7 +72,7 @@ func numberEnd(s string, i int) (end, digits int) {
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
-		if !groupSeparator(r) || !thousandsGroup(s, i+size) {
+		if !groupSeparator(r) || !thousandsGroup(s, i+size) || digits+3 > maxDocDigits {
 			return i, digits
 		}
 		i += size
@@ -104,8 +105,8 @@ func checkDigitEnd(s string, i int) int {
 }
 
 func skipSpace(s string, i int) int {
-	if i < len(s) && s[i] == ' ' {
-		return i + 1
+	if r, size := utf8.DecodeRuneInString(s[i:]); i < len(s) && unicode.Is(unicode.Zs, r) {
+		return i + size
 	}
 	return i
 }
