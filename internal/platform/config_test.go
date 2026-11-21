@@ -29,6 +29,7 @@ func setValidEnv(t *testing.T) {
 	t.Setenv(envLogLevel, "info")
 	t.Setenv(envSocrataBaseURL, "https://www.datos.gov.co")
 	t.Setenv(envSocrataAppToken, "")
+	t.Setenv(envRawDir, "")
 	for _, d := range datasetVars {
 		t.Setenv(d.env, d.fallback)
 	}
@@ -47,6 +48,7 @@ func TestLoadValidEnvironment(t *testing.T) {
 		LogLevel:       slog.LevelInfo,
 		SocrataBaseURL: "https://www.datos.gov.co",
 		Datasets:       defaultDatasets,
+		RawDir:         "./data/raw",
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("Load = %+v, want %+v", cfg, want)
@@ -95,6 +97,18 @@ func TestLoadReadsSourceOverrides(t *testing.T) {
 	}
 	if cfg.SocrataBaseURL != "https://datos.example.org/" || cfg.SocrataAppToken != "AbC123token" || cfg.Datasets["bids"] != "abcd-1234" {
 		t.Fatalf("source = (%q, %q, %q)", cfg.SocrataBaseURL, cfg.SocrataAppToken, cfg.Datasets["bids"])
+	}
+}
+
+func TestLoadReadsRawDir(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv(envRawDir, "/var/lib/radar/raw")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RawDir != "/var/lib/radar/raw" {
+		t.Fatalf("RawDir = %q, want /var/lib/radar/raw", cfg.RawDir)
 	}
 }
 

@@ -31,6 +31,8 @@ type Config struct {
 	SocrataAppToken string
 	// Datasets maps tenders, contracts, bids and suppliers to datos.gov.co ids.
 	Datasets map[string]string
+	// RawDir is where ingestion keeps its transformed pages (lab only).
+	RawDir string
 }
 
 const (
@@ -39,12 +41,16 @@ const (
 	envDeployment  = "RADAR_DEPLOYMENT"
 	envSnapshot    = "RADAR_SNAPSHOT"
 	envLogLevel    = "RADAR_LOG_LEVEL"
+	envRawDir      = "RADAR_RAW_DIR"
 
 	envSocrataBaseURL  = "RADAR_SOCRATA_BASE_URL"
 	envSocrataAppToken = "RADAR_SOCRATA_APP_TOKEN" //nolint:gosec // a variable name, not a credential
 )
 
-const defaultSocrataBaseURL = "https://www.datos.gov.co"
+const (
+	defaultSocrataBaseURL = "https://www.datos.gov.co"
+	defaultRawDir         = "./data/raw"
+)
 
 // datasetVars defaults to the SECOP II datasets of docs/data-sources.md §1, so
 // an .env without them still points at the right source.
@@ -78,6 +84,7 @@ func Load() (Config, error) {
 	collect(err)
 	cfg.LogLevel, err = parseLogLevel(lookup(envLogLevel, "info"))
 	collect(err)
+	cfg.RawDir = lookup(envRawDir, defaultRawDir)
 	errs = append(errs, loadSource(&cfg)...)
 	if len(errs) > 0 {
 		return Config{}, fmt.Errorf("configuración inválida: %w", errors.Join(errs...))

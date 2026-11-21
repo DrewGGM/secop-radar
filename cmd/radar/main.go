@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,15 +14,22 @@ import (
 	"syscall"
 	"time"
 
+	"secop-radar/internal/catalog"
 	"secop-radar/internal/httpapi"
+	"secop-radar/internal/ingest"
 	"secop-radar/internal/platform"
+	"secop-radar/internal/socrata"
 )
 
-const usage = `uso: radar <subcomando>
+const usage = `uso: radar <subcomando> [opciones]
 
 subcomandos:
   serve     sirve la API HTTP en RADAR_HTTP_ADDR
-  migrate   aplica las migraciones pendientes a RADAR_DATABASE_URL`
+  migrate   aplica las migraciones pendientes a RADAR_DATABASE_URL
+  ingest    --dataset tenders (--since <fecha> | --from-raw <dir>)
+            trae los procesos publicados o actualizados desde <fecha>
+            (AAAA-MM-DD o RFC 3339), o reconstruye las tablas desde los
+            archivos crudos de <dir> sin llamar a la API`
 
 // shutdownGrace leaves in-flight requests time to finish when the platform
 // stops the container.
@@ -31,16 +39,27 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-var commands = map[string]func(platform.Config) error{
-	"serve":   serve,
-	"migrate": migrate,
+// action is a parsed subcommand, ready to run with the loaded configuration.
+type action func(platform.Config) error
+
+// commands parse their own arguments, so a usage error is reported before the
+// configuration is even read.
+var commands = map[string]func(args []string) (action, error){
+	"serve":   noArgs(serve),
+	"migrate": noArgs(migrate),
+	"ingest":  parseIngest,
 }
 
 // run returns the process exit code: 1 for a runtime or configuration error,
 // 2 for a usage error.
 func run(args []string) int {
-	if len(args) != 1 || commands[args[0]] == nil {
+	if len(args) == 0 || commands[args[0]] == nil {
 		_, _ = fmt.Fprintln(os.Stderr, usage)
+		return 2
+	}
+	act, err := commands[args[0]](args[1:])
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "%v\n\n%s\n", err, usage)
 		return 2
 	}
 	cfg, err := platform.Load()
@@ -49,11 +68,62 @@ func run(args []string) int {
 		return 1
 	}
 	slog.SetDefault(newLogger(os.Stdout, cfg.LogLevel))
-	if err := commands[args[0]](cfg); err != nil {
+	if err := act(cfg); err != nil {
 		slog.Error("command failed", slog.String("command", args[0]), slog.String("error", err.Error()))
 		return 1
 	}
 	return 0
+}
+
+func noArgs(a action) func([]string) (action, error) {
+	return func(args []string) (action, error) {
+		if len(args) > 0 {
+			return nil, fmt.Errorf("argumentos inesperados: %v", args)
+		}
+		return a, nil
+	}
+}
+
+func parseIngest(args []string) (action, error) {
+	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	dataset := fs.String("dataset", "", "conjunto que se ingiere")
+	since := fs.String("since", "", "fecha mínima de última publicación")
+	fromRaw := fs.String("from-raw", "", "directorio de archivos crudos")
+	if err := fs.Parse(args); err != nil {
+		return nil, fmt.Errorf("ingest: %w", err)
+	}
+	if fs.NArg() > 0 {
+		return nil, fmt.Errorf("ingest: argumentos inesperados: %v", fs.Args())
+	}
+	if ingest.Dataset(*dataset) != ingest.DatasetTenders {
+		return nil, fmt.Errorf("ingest: --dataset=%q no es válido; por ahora solo tenders", *dataset)
+	}
+	o := ingest.Options{Dataset: ingest.DatasetTenders, FromRaw: *fromRaw}
+	switch {
+	case (*since == "") == (*fromRaw == ""):
+		return nil, errors.New("ingest: indique exactamente uno de --since o --from-raw")
+	case *since != "":
+		t, err := parseSince(*since)
+		if err != nil {
+			return nil, err
+		}
+		o.Since = t
+	}
+	return func(cfg platform.Config) error { return runIngest(cfg, o) }, nil
+}
+
+// parseSince accepts a calendar date, read as UTC midnight, or an RFC 3339
+// instant.
+func parseSince(v string) (time.Time, error) {
+	if t, err := time.Parse(time.DateOnly, v); err == nil {
+		return t, nil
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("ingest: --since=%q no es una fecha AAAA-MM-DD ni RFC 3339", v)
+	}
+	return t, nil
 }
 
 // newLogger writes JSON lines whose timestamp key is "ts", the field name the
@@ -98,6 +168,29 @@ func serve(cfg platform.Config) error {
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
 	}
+	return nil
+}
+
+func runIngest(cfg platform.Config, o ingest.Options) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := platform.OpenDB(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	rep, err := ingest.Run(ctx, ingest.Deps{
+		Socrata: socrata.New(socrata.Options{BaseURL: cfg.SocrataBaseURL, AppToken: cfg.SocrataAppToken}),
+		Catalog: catalog.NewStore(pool),
+		RawDir:  cfg.RawDir,
+		Config:  cfg,
+	}, o)
+	if err != nil {
+		return err
+	}
+	slog.Info("ingest finished", slog.String("run_id", rep.RunID.String()), slog.String("dataset", string(o.Dataset)),
+		slog.Int("rows_seen", rep.RowsSeen), slog.Int("rows_changed", rep.RowsChanged))
 	return nil
 }
 
