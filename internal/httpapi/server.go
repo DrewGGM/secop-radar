@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
@@ -16,7 +18,9 @@ import (
 )
 
 // Deps carries the services the handlers call. Each task adds its own.
-type Deps struct{}
+type Deps struct {
+	DB *pgxpool.Pool
+}
 
 // Timeouts bound slow clients so a single connection cannot hold the one
 // container instance the public deployment runs on.
@@ -27,11 +31,14 @@ const (
 	idleTimeout       = 120 * time.Second
 )
 
+// readyTimeout keeps a hung database from holding a readiness probe open.
+const readyTimeout = 2 * time.Second
+
 // NewServer builds the HTTP server; it logs through slog.Default.
-func NewServer(cfg platform.Config, _ Deps) *http.Server {
+func NewServer(cfg platform.Config, deps Deps) *http.Server {
 	return &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           newHandler(slog.Default(), prometheus.NewRegistry()),
+		Handler:           newHandler(slog.Default(), prometheus.NewRegistry(), deps.DB),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
@@ -39,18 +46,50 @@ func NewServer(cfg platform.Config, _ Deps) *http.Server {
 	}
 }
 
-func newHandler(log *slog.Logger, reg *prometheus.Registry) http.Handler {
+func newHandler(log *slog.Logger, reg *prometheus.Registry, db *pgxpool.Pool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", statusOK)
-	// Readiness equals liveness until there is a database to check.
-	mux.HandleFunc("GET /readyz", statusOK)
+	mux.HandleFunc("GET /readyz", readiness(db))
 	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	registerPoolMetrics(reg, db)
 	return instrument(mux, log, newMetrics(reg))
 }
 
 func statusOK(w http.ResponseWriter, _ *http.Request) {
+	writeStatus(w, http.StatusOK, `{"status":"ok"}`)
+}
+
+// readiness answers 503 while the database is unreachable, so the platform
+// stops routing traffic that could only fail.
+func readiness(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
+		defer cancel()
+		if err := db.Ping(ctx); err != nil {
+			writeStatus(w, http.StatusServiceUnavailable, `{"status":"unavailable"}`)
+			return
+		}
+		statusOK(w, r)
+	}
+}
+
+func writeStatus(w http.ResponseWriter, code int, body string) {
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"status":"ok"}`))
+	w.WriteHeader(code)
+	_, _ = w.Write([]byte(body))
+}
+
+func registerPoolMetrics(reg prometheus.Registerer, db *pgxpool.Pool) {
+	reg.MustRegister(
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "db_pool_acquired_conns",
+			Help: "Database connections currently checked out of the pool.",
+		}, func() float64 { return float64(db.Stat().AcquiredConns()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "db_pool_max_conns",
+			Help: "Maximum size of the database connection pool.",
+		}, func() float64 { return float64(db.Stat().MaxConns()) }),
+	)
 }
 
 type metrics struct {

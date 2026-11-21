@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"secop-radar/internal/platform"
@@ -19,12 +21,27 @@ import (
 type testServer struct {
 	handler http.Handler
 	logs    *bytes.Buffer
+	db      *pgxpool.Pool
 }
 
-func newTestServer() testServer {
+// downDB is a pool aimed at a port nobody listens on: a database that is down.
+// pgxpool connects lazily, so building it needs no server.
+func downDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool, err := pgxpool.New(t.Context(), "postgres://radar@127.0.0.1:1/radar?connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func newTestServer(t *testing.T) testServer {
+	t.Helper()
 	logs := &bytes.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
-	return testServer{handler: newHandler(log, prometheus.NewRegistry()), logs: logs}
+	db := downDB(t)
+	return testServer{handler: newHandler(log, prometheus.NewRegistry(), db), logs: logs, db: db}
 }
 
 func (s testServer) get(t *testing.T, path string) *httptest.ResponseRecorder {
@@ -47,7 +64,7 @@ func (s testServer) lastLog(t *testing.T) map[string]any {
 }
 
 func TestHealthzReturnsOK(t *testing.T) {
-	rec := newTestServer().get(t, "/healthz")
+	rec := newTestServer(t).get(t, "/healthz")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -59,15 +76,18 @@ func TestHealthzReturnsOK(t *testing.T) {
 	}
 }
 
-func TestReadyzReturnsOK(t *testing.T) {
-	rec := newTestServer().get(t, "/readyz")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
+func TestReadyzReturns503WhenDatabaseIsDown(t *testing.T) {
+	rec := newTestServer(t).get(t, "/readyz")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	if got := rec.Body.String(); got != `{"status":"unavailable"}` {
+		t.Fatalf("body = %q, want {\"status\":\"unavailable\"}", got)
 	}
 }
 
 func TestRequestLogLine(t *testing.T) {
-	s := newTestServer()
+	s := newTestServer(t)
 	rec := s.get(t, "/healthz")
 	entry := s.lastLog(t)
 
@@ -87,7 +107,7 @@ func TestRequestLogLine(t *testing.T) {
 }
 
 func TestRequestIDsAreUnique(t *testing.T) {
-	s := newTestServer()
+	s := newTestServer(t)
 	first := s.get(t, "/healthz").Header().Get("X-Request-Id")
 	second := s.get(t, "/healthz").Header().Get("X-Request-Id")
 	if first == second {
@@ -96,7 +116,7 @@ func TestRequestIDsAreUnique(t *testing.T) {
 }
 
 func TestUnknownPathIsLoggedAsUnmatched(t *testing.T) {
-	s := newTestServer()
+	s := newTestServer(t)
 	rec := s.get(t, "/no-such-route/12345")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
@@ -108,7 +128,7 @@ func TestUnknownPathIsLoggedAsUnmatched(t *testing.T) {
 }
 
 func TestMetricsExposeRequestCounterByRouteCode(t *testing.T) {
-	s := newTestServer()
+	s := newTestServer(t)
 	s.get(t, "/healthz")
 	s.get(t, "/healthz")
 	s.get(t, "/no-such-route")
@@ -125,16 +145,29 @@ func TestMetricsExposeRequestCounterByRouteCode(t *testing.T) {
 }
 
 func TestMetricsExposeDurationHistogramByRoute(t *testing.T) {
-	s := newTestServer()
-	s.get(t, "/readyz")
+	s := newTestServer(t)
+	s.get(t, "/healthz")
 	body := s.get(t, "/metrics").Body.String()
-	if !strings.Contains(body, `http_request_duration_seconds_count{route="/readyz"} 1`) {
-		t.Errorf("metrics lack the /readyz duration histogram:\n%s", body)
+	if !strings.Contains(body, `http_request_duration_seconds_count{route="/healthz"} 1`) {
+		t.Errorf("metrics lack the /healthz duration histogram:\n%s", body)
+	}
+}
+
+func TestMetricsExposePoolGauges(t *testing.T) {
+	s := newTestServer(t)
+	body := s.get(t, "/metrics").Body.String()
+	for _, line := range []string{
+		"db_pool_acquired_conns 0",
+		"db_pool_max_conns " + strconv.Itoa(int(s.db.Config().MaxConns)),
+	} {
+		if !strings.Contains(body, line+"\n") {
+			t.Errorf("metrics lack %q", line)
+		}
 	}
 }
 
 func TestNewServerServesOnConfiguredAddress(t *testing.T) {
-	srv := NewServer(platform.Config{HTTPAddr: ":18080"}, Deps{})
+	srv := NewServer(platform.Config{HTTPAddr: ":18080"}, Deps{DB: downDB(t)})
 	if srv.Addr != ":18080" {
 		t.Fatalf("Addr = %q, want :18080", srv.Addr)
 	}

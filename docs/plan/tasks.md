@@ -30,7 +30,7 @@ Por defecto, ninguna tarea toca `docs/prd.md`, `docs/architecture.md`, `docs/dat
 ## M0 — Esqueleto (ciclo 1, semanas 1-2)
 
 - [x] T-001 Arrancar el servicio
-- [ ] T-002 Base de datos y migraciones
+- [x] T-002 Base de datos y migraciones
 - [ ] T-003 Cliente SODA y reglas de importación
 - [ ] T-004 Ingesta de procesos
 - [ ] T-005 Texto indexado y búsqueda léxica
