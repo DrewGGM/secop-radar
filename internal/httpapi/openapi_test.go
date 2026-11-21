@@ -65,8 +65,10 @@ func assertConforms(t *testing.T, req *http.Request, rec *httptest.ResponseRecor
 }
 
 // TestOpenAPIConformance sends one request per documented response of every
-// operation and validates what comes back. The handlers' own tests validate
-// every other response they record through the same check.
+// operation and validates what comes back, except the 200 of /readyz, which
+// needs a database and is checked by TestReadyzWithTheDatabaseUp. The
+// handlers' own tests validate every other response they record through the
+// same check.
 func TestOpenAPIConformance(t *testing.T) {
 	updated := watermark
 	cases := []struct {
@@ -83,9 +85,11 @@ func TestOpenAPIConformance(t *testing.T) {
 		{"tenders with empty q", "/v1/tenders?q=", &fakeCatalog{}, &fakeSearcher{}, http.StatusBadRequest},
 		{"tenders with unknown variant", "/v1/tenders?q=a&variant=xyz", &fakeCatalog{}, &fakeSearcher{}, http.StatusBadRequest},
 		{"tenders failing inside", "/v1/tenders?q=a", &fakeCatalog{}, &fakeSearcher{err: errDatabase}, http.StatusInternalServerError},
+		{"tenders out of time", "/v1/tenders?q=a", &fakeCatalog{}, &fakeSearcher{err: errTimeout}, http.StatusServiceUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			quiet(t)
 			s := newAPIServer(t, tc.search, tc.catalog)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
 			rec := httptest.NewRecorder()

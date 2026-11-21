@@ -1,6 +1,12 @@
 # Go rules of docs/quality-baseline.md §1. golangci-lint v2.
 version: "2"
 
+# The integration tests follow the same rules; without the tag their files
+# are never compiled, so never checked.
+run:
+  build-tags:
+    - integration
+
 linters:
   default: none
   enable:

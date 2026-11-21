@@ -24,16 +24,28 @@ type tenderSearcher interface {
 
 // tenderCatalog reads what each hit shows and how fresh the tenders are.
 type tenderCatalog interface {
-	// Tenders returns the open tenders among ids, keyed by id.
+	// Tenders returns the tenders among ids that still exist and have a due
+	// date, keyed by id. It does not compare the date with the clock: the
+	// search already did.
 	Tenders(ctx context.Context, ids []string) (map[string]tenderResult, error)
 	// TendersUpdatedAt is the watermark of the last successful tenders
 	// ingestion, or nil when there is none.
 	TendersUpdatedAt(ctx context.Context) (*time.Time, error)
 }
 
-// maxQueryLength bounds q, in characters, so a request cannot make the
-// database parse an arbitrarily long text.
-const maxQueryLength = 500
+// Lengths, in characters, of the text parameters: a request cannot make the
+// database parse or compare an arbitrarily long text (api/openapi.yaml
+// declares the same maxLength). A cursor is the base64 of an offset.
+const (
+	maxQueryLength  = 500
+	maxFilterLength = 100
+	maxCursorLength = 32
+)
+
+// searchTimeout bounds the whole search, catalog reads included: 5 s per
+// statement is the database budget of architecture.md §10, and a request
+// that runs out of it answers 503 instead of holding a pool connection.
+const searchTimeout = 5 * time.Second
 
 // Attribution and license that CC BY-SA 4.0 requires on every response with
 // data from datos.gov.co (FR-4).
@@ -87,17 +99,19 @@ func searchTenders(searcher tenderSearcher, catalog tenderCatalog) http.HandlerF
 			WriteError(w, r, err)
 			return
 		}
-		resp, err := searcher.Search(r.Context(), req)
+		ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
+		defer cancel()
+		resp, err := searcher.Search(ctx, req)
 		if err != nil {
 			WriteError(w, r, err)
 			return
 		}
-		results, err := tenderResults(r.Context(), catalog, resp.Hits)
+		results, err := tenderResults(ctx, catalog, resp.Hits)
 		if err != nil {
 			WriteError(w, r, err)
 			return
 		}
-		updatedAt, err := catalog.TendersUpdatedAt(r.Context())
+		updatedAt, err := catalog.TendersUpdatedAt(ctx)
 		if err != nil {
 			WriteError(w, r, err)
 			return
@@ -113,12 +127,12 @@ func searchTenders(searcher tenderSearcher, catalog tenderCatalog) http.HandlerF
 // parseTenderSearch validates the query string at the edge, so every problem
 // is reported with the parameter that caused it.
 func parseTenderSearch(v url.Values) (search.Request, error) {
-	q := strings.TrimSpace(v.Get("q"))
-	if q == "" {
-		return search.Request{}, invalidArgument("q", "Escriba qué busca: el parámetro q no puede estar vacío.")
+	q, err := textParam(v, "q", maxQueryLength)
+	if err != nil {
+		return search.Request{}, err
 	}
-	if utf8.RuneCountInString(q) > maxQueryLength {
-		return search.Request{}, invalidArgument("q", fmt.Sprintf("La búsqueda admite hasta %d caracteres.", maxQueryLength))
+	if q = strings.TrimSpace(q); q == "" {
+		return search.Request{}, invalidArgument("q", "Escriba qué busca: el parámetro q no puede estar vacío.")
 	}
 	variant, err := search.ParseVariant(v.Get("variant"))
 	if err != nil {
@@ -132,23 +146,47 @@ func parseTenderSearch(v url.Values) (search.Request, error) {
 	if err != nil {
 		return search.Request{}, err
 	}
+	cursor, err := textParam(v, "cursor", maxCursorLength)
+	if err != nil {
+		return search.Request{}, err
+	}
 	return search.Request{
 		Corpus:  search.CorpusTenders,
 		Query:   q,
 		Filters: filters,
 		Variant: variant,
 		Limit:   limit,
-		Cursor:  v.Get("cursor"),
+		Cursor:  cursor,
 	}, nil
 }
 
-func parseTenderFilters(v url.Values) (search.Filters, error) {
-	f := search.Filters{
-		Department: strings.TrimSpace(v.Get("department")),
-		Method:     v.Get("method"),
-		UNSPSC:     v.Get("unspsc"),
+// textParam returns the parameter field when it is valid UTF-8 without a NUL
+// byte, which PostgreSQL rejects in a text value, and of at most maxLength
+// characters, counted before any trimming as the contract counts them.
+func textParam(v url.Values, field string, maxLength int) (string, error) {
+	s := v.Get(field)
+	if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
+		return "", invalidArgument(field, field+" tiene caracteres no válidos.")
 	}
+	if utf8.RuneCountInString(s) > maxLength {
+		return "", invalidArgument(field, fmt.Sprintf("%s admite hasta %d caracteres.", field, maxLength))
+	}
+	return s, nil
+}
+
+func parseTenderFilters(v url.Values) (search.Filters, error) {
+	var f search.Filters
 	var err error
+	if f.Department, err = textParam(v, "department", maxFilterLength); err != nil {
+		return search.Filters{}, err
+	}
+	f.Department = strings.TrimSpace(f.Department)
+	if f.Method, err = textParam(v, "method", maxFilterLength); err != nil {
+		return search.Filters{}, err
+	}
+	if f.UNSPSC, err = textParam(v, "unspsc", maxFilterLength); err != nil {
+		return search.Filters{}, err
+	}
 	if f.ValueMin, err = parseAmount(v, "value_min"); err != nil {
 		return search.Filters{}, err
 	}
@@ -177,23 +215,23 @@ func parseAmount(v url.Values, field string) (*float64, error) {
 	return &n, nil
 }
 
-// maxPageSize mirrors the cap search applies, so a larger limit is reported
-// instead of silently shortened.
-const maxPageSize = 100
-
+// parseLimit reports a limit above the cap search applies instead of letting
+// it be silently shortened.
 func parseLimit(s string) (int, error) {
 	if s == "" {
 		return 0, nil
 	}
 	n, err := strconv.Atoi(s)
-	if err != nil || n < 1 || n > maxPageSize {
-		return 0, invalidArgument("limit", fmt.Sprintf("limit debe ser un entero entre 1 y %d.", maxPageSize))
+	if err != nil || n < 1 || n > search.MaxLimit {
+		return 0, invalidArgument("limit", fmt.Sprintf("limit debe ser un entero entre 1 y %d.", search.MaxLimit))
 	}
 	return n, nil
 }
 
 // tenderResults joins the hits with the catalog, keeping the hits' order. A
-// tender that closed or vanished since the search is left out.
+// tender that vanished or lost its due date since the search is left out; one
+// whose due date passed in between is kept, since that window lasts no
+// longer than the request.
 func tenderResults(ctx context.Context, catalog tenderCatalog, hits []search.Hit) ([]tenderResult, error) {
 	results := make([]tenderResult, 0, len(hits))
 	if len(hits) == 0 {
@@ -219,7 +257,7 @@ func tenderResults(ctx context.Context, catalog tenderCatalog, hits []search.Hit
 }
 
 // tendersByIDSQL reads the fields a result shows. A tender whose due date
-// was removed after the search is no longer open, so it is skipped.
+// was removed after the search is never open, so it is skipped.
 const tendersByIDSQL = `
 SELECT t.tender_id, t.title, b.name, b.department, t.base_price::float8, t.bids_due_at, t.method, t.url
 FROM tender t

@@ -4,11 +4,15 @@
 # smoke test; if the smoke test fails, the previous image goes back.
 #
 # The protected environment `demo` holds the secrets RADAR_DEMO_DATABASE_URL,
-# GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT, and the variables
-# GCP_PROJECT_ID, GCP_REGION and GCP_RUNTIME_SERVICE_ACCOUNT; RADAR_DEMO_URL
+# GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT and, optional and read
+# only by ingest-demo.yml, RADAR_SOCRATA_APP_TOKEN; and the variables
+# GCP_PROJECT_ID, GCP_REGION and GCP_RUNTIME_SERVICE_ACCOUNT. RADAR_DEMO_URL
 # is a repository variable because probe.yml reads it without the environment.
 # The service reads its database URL from the Secret Manager secret
 # radar-demo-database-url, never from a plain environment variable (TH-29).
+# Both database URLs name Neon's direct host, not the one ending in -pooler:
+# the ingestion lock is a session advisory lock, which a pooler in
+# transaction mode does not keep.
 name: Deploy
 
 on:

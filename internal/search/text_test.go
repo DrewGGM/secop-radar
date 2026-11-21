@@ -113,6 +113,9 @@ func TestParseVariant(t *testing.T) {
 			t.Errorf("ParseVariant(%q) err = %q does not list the valid variants", in, err)
 		}
 	}
+	if _, err := ParseVariant("<script>"); err == nil || strings.Contains(err.Error(), "script") {
+		t.Errorf("ParseVariant err = %v; want an error that does not repeat the value received", err)
+	}
 }
 
 func TestCursorRoundTrip(t *testing.T) {
@@ -136,7 +139,7 @@ func TestDecodeCursorRejectsForeignCursors(t *testing.T) {
 }
 
 func TestClampLimit(t *testing.T) {
-	for in, want := range map[int]int{-5: defaultLimit, 0: defaultLimit, 1: 1, 50: 50, maxLimit: maxLimit, 1000: maxLimit} {
+	for in, want := range map[int]int{-5: defaultLimit, 0: defaultLimit, 1: 1, 50: 50, MaxLimit: MaxLimit, 1000: MaxLimit} {
 		if got := clampLimit(in); got != want {
 			t.Errorf("clampLimit(%d) = %d, want %d", in, got, want)
 		}
@@ -167,6 +170,9 @@ func TestSearchRejectsInvalidRequests(t *testing.T) {
 	}
 }
 
+// TestNewClock covers internal/platform/clock.go from here because T-005
+// could not add a test file to platform; it moves to platform with the next
+// task allowed to (docs/open-questions.md).
 func TestNewClock(t *testing.T) {
 	at := time.Date(2027, 1, 20, 0, 0, 0, 0, time.UTC)
 	snapshot := at

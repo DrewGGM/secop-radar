@@ -182,16 +182,41 @@ func TestSyncStoresEachTextOnce(t *testing.T) {
 	if n := count(t, pool, `SELECT count(*) FROM document_text WHERE doc_id = 'T4'`); n != 0 {
 		t.Errorf("T4 has no text but was linked %d times", n)
 	}
+}
 
+func TestSyncRewritesOnlyChangedTexts(t *testing.T) {
+	pool := freshDatabase(t)
+	seed(t, pool, map[string]string{"B1": "Antioquia"}, []seedTender{
+		{ID: "T1", Buyer: "B1", Title: "Suministro de papelería"},
+		{ID: "T2", Buyer: "B1", Title: "Obra civil"},
+	})
 	ix := NewIndexer(pool)
 	if n, err := ix.Sync(t.Context()); err != nil || n != 0 {
 		t.Errorf("second Sync = %d, %v; want 0, nil", n, err)
 	}
-	if _, err := pool.Exec(t.Context(), `UPDATE tender SET title = 'Obra civil vial' WHERE tender_id = 'T3'`); err != nil {
+	if _, err := pool.Exec(t.Context(), `UPDATE tender SET title = 'Obra civil vial' WHERE tender_id = 'T2'`); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := ix.Sync(t.Context()); err != nil || n != 1 {
 		t.Errorf("Sync after a title change = %d, %v; want 1, nil", n, err)
+	}
+}
+
+func TestSyncUnlinksTendersThatLostTheirText(t *testing.T) {
+	pool := freshDatabase(t)
+	seed(t, pool, departments, []seedTender{
+		{ID: "P1", Buyer: "ANT", Title: "Suministro de papelería", Due: days(10)},
+		{ID: "P2", Buyer: "ANT", Title: "Suministro de papelería escolar", Due: days(10)},
+	})
+	if _, err := pool.Exec(t.Context(), `UPDATE tender SET title = NULL, description = NULL WHERE tender_id = 'P1'`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := NewIndexer(pool).Sync(t.Context()); err != nil || n != 1 {
+		t.Errorf("Sync after emptying P1 = %d, %v; want 1 removed link, nil", n, err)
+	}
+	resp := search(t, NewService(pool, platform.NewClock(&now)), Request{Query: "papelería"})
+	if got := docIDs(resp.Hits); !slices.Equal(got, []string{"P2"}) {
+		t.Errorf("hits %v, want [P2]: P1 no longer says papelería", got)
 	}
 }
 

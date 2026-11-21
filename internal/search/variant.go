@@ -22,7 +22,8 @@ const defaultVariant = VariantFTS
 var variants = []Variant{VariantFTS}
 
 // ErrInvalidVariant reports a variant name that does not exist; its message
-// lists the valid ones.
+// lists the valid ones and never repeats the value received, which the
+// client controls.
 var ErrInvalidVariant = errors.New("variante inválida")
 
 // ParseVariant turns the variant parameter of a request into a Variant. An
@@ -40,5 +41,5 @@ func ParseVariant(s string) (Variant, error) {
 	for i, v := range variants {
 		names[i] = string(v)
 	}
-	return "", fmt.Errorf("%w: %q; variantes válidas: %s", ErrInvalidVariant, s, strings.Join(names, ", "))
+	return "", fmt.Errorf("%w; variantes válidas: %s", ErrInvalidVariant, strings.Join(names, ", "))
 }

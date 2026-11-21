@@ -5,9 +5,7 @@
 # has it. It prints the search latency (SLO-2) and its X-Request-Id, the key
 # to find the request in the platform logs.
 # Usage: scripts/probe.sh <base-url> [query]. Needs curl, jq and GNU date.
-# PROBE_MAX_AGE_HOURS (default 36) and PROBE_SLOW_SECONDS (default 1.5) move
-# the freshness limit and the latency above which it warns. Any failure exits
-# non-zero.
+# Any failure exits non-zero.
 set -euo pipefail
 
 if [[ $# -lt 1 || $# -gt 2 || -z "$1" ]]; then
@@ -16,16 +14,10 @@ if [[ $# -lt 1 || $# -gt 2 || -z "$1" ]]; then
 fi
 base="${1%/}"
 query="${2:-mantenimiento}"
-max_age_hours="${PROBE_MAX_AGE_HOURS:-36}"
-slow_seconds="${PROBE_SLOW_SECONDS:-1.5}"
-[[ "$max_age_hours" =~ ^[0-9]+$ ]] || {
-  echo "probe: PROBE_MAX_AGE_HOURS debe ser un entero de horas" >&2
-  exit 2
-}
-[[ "$slow_seconds" =~ ^[0-9]+(\.[0-9]+)?$ ]] || {
-  echo "probe: PROBE_SLOW_SECONDS debe ser un número de segundos" >&2
-  exit 2
-}
+# Targets of docs/quality-baseline.md §4: freshness under 36 h (SLO-3) and a
+# search under 1.5 s (SLO-2).
+readonly max_age_hours=36
+readonly slow_seconds=1.5
 
 fail() {
   echo "probe: FALLO: $*" >&2

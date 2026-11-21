@@ -173,3 +173,13 @@ func TestSearchTendersAgainstTheDatabase(t *testing.T) {
 		t.Errorf("without filters: %d results, want the two open tenders", len(all.Results))
 	}
 }
+
+// TestReadyzWithTheDatabaseUp checks the one documented response that
+// TestOpenAPIConformance cannot produce without a database.
+func TestReadyzWithTheDatabaseUp(t *testing.T) {
+	log := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	s := apiServer{handler: newHandler(log, prometheus.NewRegistry(), handlerDeps{db: freshDatabase(t)})}
+	if rec := s.get(t, "/readyz"); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body %s", rec.Code, rec.Body)
+	}
+}

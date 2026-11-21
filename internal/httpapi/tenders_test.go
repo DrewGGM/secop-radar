@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -24,6 +25,15 @@ type fakeSearcher struct {
 	resp  search.Response
 	err   error
 	calls []search.Request
+}
+
+// blockingSearcher stands for a database that does not answer: it returns
+// only when the request's context ends, with the error pgx wraps then.
+type blockingSearcher struct{}
+
+func (blockingSearcher) Search(ctx context.Context, _ search.Request) (search.Response, error) {
+	<-ctx.Done()
+	return search.Response{}, fmt.Errorf("fts search tenders: %w", ctx.Err())
 }
 
 func (f *fakeSearcher) Search(_ context.Context, r search.Request) (search.Response, error) {
@@ -68,6 +78,7 @@ func ptr[T any](v T) *T { return &v }
 var (
 	watermark   = time.Date(2026, 11, 19, 8, 51, 4, 0, time.UTC)
 	errDatabase = errors.New(`fts search tenders: ERROR: relation "indexed_text" does not exist (SQLSTATE 42P01)`)
+	errTimeout  = fmt.Errorf("fts search tenders: timeout: %w", context.DeadlineExceeded)
 	catalogRows = map[string]tenderResult{
 		"CO1.REQ.1": {
 			ID: "CO1.REQ.1", Title: ptr("Suministro de papelería"), Buyer: ptr("Alcaldía de Medellín"),
@@ -228,6 +239,8 @@ func TestTendersQueryLongerThan500CharactersIs400(t *testing.T) {
 		t.Fatalf("500 characters: status = %d, want 200; body %s", rec.Code, rec.Body)
 	}
 	assertInvalidArgument(t, s.get(t, "/v1/tenders?q="+strings.Repeat("ñ", 501)), "q")
+	// The contract's maxLength counts the value as sent, spaces included.
+	assertInvalidArgument(t, s.get(t, "/v1/tenders?q=+"+strings.Repeat("ñ", 500)), "q")
 }
 
 func TestTendersUnknownVariantIs400WithTheValidOnes(t *testing.T) {
@@ -248,20 +261,70 @@ func TestTendersInvalidCursorIs400(t *testing.T) {
 
 func TestTendersMalformedParametersAre400(t *testing.T) {
 	cases := map[string]string{
-		"value_min=mucho":     "value_min",
-		"value_max=NaN":       "value_max",
-		"value_max=Inf":       "value_max",
-		"due_before=mañana":   "due_before",
-		"due_before=2027-1-1": "due_before",
-		"limit=0":             "limit",
-		"limit=101":           "limit",
-		"limit=diez":          "limit",
+		"q=papeleria&value_min=mucho":     "value_min",
+		"q=papeleria&value_max=NaN":       "value_max",
+		"q=papeleria&value_max=Inf":       "value_max",
+		"q=papeleria&due_before=mañana":   "due_before",
+		"q=papeleria&due_before=2027-1-1": "due_before",
+		"q=papeleria&limit=0":             "limit",
+		"q=papeleria&limit=101":           "limit",
+		"q=papeleria&limit=diez":          "limit",
+		// PostgreSQL rejects a NUL byte or invalid UTF-8 in a text value,
+		// which would otherwise surface as a 500.
+		"q=papeler%00ia":             "q",
+		"q=%FF":                      "q",
+		"q=papeleria&department=%00": "department",
+		"q=papeleria&method=M%C3":    "method",
+		"q=papeleria&unspsc=%FF%FE":  "unspsc",
+		"q=papeleria&cursor=MjA%00":  "cursor",
+		"q=papeleria&department=" + strings.Repeat("a", 101): "department",
+		"q=papeleria&method=" + strings.Repeat("a", 101):     "method",
+		"q=papeleria&unspsc=" + strings.Repeat("1", 101):     "unspsc",
+		"q=papeleria&cursor=" + strings.Repeat("M", 33):      "cursor",
 	}
 	for query, field := range cases {
 		t.Run(query, func(t *testing.T) {
-			rec := newAPIServer(t, &fakeSearcher{}, &fakeCatalog{}).get(t, "/v1/tenders?q=papeleria&"+query)
+			searcher := &fakeSearcher{}
+			rec := newAPIServer(t, searcher, &fakeCatalog{}).get(t, "/v1/tenders?"+query)
 			assertInvalidArgument(t, rec, field)
+			if len(searcher.calls) != 0 {
+				t.Error("an invalid request reached the search")
+			}
 		})
+	}
+}
+
+func TestTendersSearchOutOfTimeIs503(t *testing.T) {
+	logs := quiet(t)
+	start := time.Now()
+	rec := newAPIServer(t, blockingSearcher{}, &fakeCatalog{}).get(t, "/v1/tenders?q=papeleria")
+	if elapsed := time.Since(start); elapsed > searchTimeout+time.Second {
+		t.Errorf("answered after %v, want within %v", elapsed, searchTimeout)
+	}
+	env := decode[errorBody](t, rec)
+	if rec.Code != http.StatusServiceUnavailable || env.Error.Code != codeUpstreamUnavailable || env.Error.Details != nil {
+		t.Fatalf("status, error = %d, %+v; want 503 UPSTREAM_UNAVAILABLE without details", rec.Code, env.Error)
+	}
+	if strings.Contains(rec.Body.String(), "deadline") {
+		t.Errorf("body leaks the cause: %s", rec.Body)
+	}
+	if !strings.Contains(logs.String(), "request failed") {
+		t.Errorf("the timeout was not logged: %s", logs)
+	}
+}
+
+func TestTendersAbandonedByTheClientAreNot500(t *testing.T) {
+	logs := quiet(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/tenders?q=papeleria", nil)
+	rec := httptest.NewRecorder()
+	newAPIServer(t, blockingSearcher{}, &fakeCatalog{}).handler.ServeHTTP(rec, req)
+	if rec.Code != statusClientClosed || rec.Body.Len() != 0 {
+		t.Errorf("status, body = %d, %q; want %d and no body", rec.Code, rec.Body, statusClientClosed)
+	}
+	if strings.Contains(logs.String(), `"level":"ERROR"`) {
+		t.Errorf("a request the client abandoned was logged as an error: %s", logs)
 	}
 }
 

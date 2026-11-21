@@ -50,7 +50,7 @@ paths:
         - name: q
           in: query
           required: true
-          description: Texto libre; de 1 a 500 caracteres sin contar espacios a los lados.
+          description: Texto libre de hasta 500 caracteres, espacios incluidos; no puede quedar vacío al quitar los espacios de los lados.
           schema:
             type: string
             maxLength: 500
@@ -59,16 +59,19 @@ paths:
           description: Departamento de la entidad; no distingue mayúsculas ni tildes.
           schema:
             type: string
+            maxLength: 100
         - name: method
           in: query
           description: Modalidad de contratación, tal como la publica SECOP II.
           schema:
             type: string
+            maxLength: 100
         - name: unspsc
           in: query
           description: Código de categoría UNSPSC exacto.
           schema:
             type: string
+            maxLength: 100
         - name: value_min
           in: query
           description: Valor base mínimo, en pesos.
@@ -102,6 +105,7 @@ paths:
           description: El `next_cursor` de la página anterior.
           schema:
             type: string
+            maxLength: 32
       responses:
         "200":
           description: Una página de procesos abiertos.
@@ -113,6 +117,8 @@ paths:
           $ref: "#/components/responses/InvalidArgument"
         "500":
           $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/UpstreamUnavailable"
 components:
   schemas:
     Status:
@@ -228,6 +234,12 @@ components:
             $ref: "#/components/schemas/Error"
     Internal:
       description: Error interno, sin detalle; el detalle va al registro con el `request_id`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UpstreamUnavailable:
+      description: La base no respondió dentro del plazo de la petición (`UPSTREAM_UNAVAILABLE`).
       content:
         application/json:
           schema:

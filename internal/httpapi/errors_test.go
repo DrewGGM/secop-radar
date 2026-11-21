@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,6 +74,7 @@ func TestWriteErrorTranslatesKnownErrors(t *testing.T) {
 		{"wrapped argument", fmt.Errorf("parse: %w", invalidArgument("limit", "x")), http.StatusBadRequest, codeInvalidArgument, "limit"},
 		{"variant", fmt.Errorf("search: %w", search.ErrInvalidVariant), http.StatusBadRequest, codeInvalidArgument, "variant"},
 		{"cursor", fmt.Errorf("search: %w", search.ErrInvalidCursor), http.StatusBadRequest, codeInvalidArgument, "cursor"},
+		{"timeout", fmt.Errorf("fts search tenders: timeout: %w", context.DeadlineExceeded), http.StatusServiceUnavailable, codeUpstreamUnavailable, ""},
 		{"anything else", errors.New("boom"), http.StatusInternalServerError, codeInternal, ""},
 	}
 	for _, tc := range cases {

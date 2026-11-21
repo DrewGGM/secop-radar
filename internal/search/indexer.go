@@ -31,9 +31,15 @@ ON CONFLICT (text_id) DO NOTHING`
 // Sync over the same tenders reports zero.
 const linkDocumentsSQL = `
 INSERT INTO document_text (doc_kind, doc_id, text_id)
-SELECT 'tender', * FROM unnest($1::text[], $2::bytea[])
+SELECT $1::text, * FROM unnest($2::text[], $3::bytea[])
 ON CONFLICT (doc_kind, doc_id) DO UPDATE SET text_id = EXCLUDED.text_id
 WHERE document_text.text_id <> EXCLUDED.text_id`
+
+// A tender whose title and description were emptied keeps no link, so the
+// search stops finding it by the text it no longer has.
+const unlinkDocumentsSQL = `
+DELETE FROM document_text
+WHERE doc_kind = $1 AND doc_id = ANY($2::text[])`
 
 // Indexer keeps indexed_text and document_text in step with the catalog.
 type Indexer struct {
@@ -46,17 +52,20 @@ func NewIndexer(pool *pgxpool.Pool) *Indexer {
 }
 
 // pageTexts holds one page of tenders column by column, the shape unnest
-// needs; texts holds each distinct text once.
+// needs; texts holds each distinct text once, and emptyIDs the tenders with
+// no text at all.
 type pageTexts struct {
 	docIDs, bodies []string
 	docTexts       [][]byte
 	textIDs        [][]byte
+	emptyIDs       []string
 	seen           map[string]bool
 }
 
 func (p *pageTexts) add(tenderID, title, description string) {
 	body := tenderText(title, description)
 	if body == "" {
+		p.emptyIDs = append(p.emptyIDs, tenderID)
 		return
 	}
 	id := TextID(body)
@@ -87,8 +96,9 @@ func tenderText(title, description string) string {
 // Sync indexes the title and description of every tender: each distinct
 // normalized text is stored once in indexed_text and every tender is linked to
 // its text in document_text. A tender with neither title nor description is
-// not indexed. It returns how many links it created or changed, and running it
-// again over unchanged tenders writes nothing.
+// not indexed, and loses the link it had. It returns how many links it
+// created, changed or removed, and running it again over unchanged tenders
+// writes nothing.
 func (ix *Indexer) Sync(ctx context.Context) (int, error) {
 	written := 0
 	after := ""
@@ -102,7 +112,7 @@ func (ix *Indexer) Sync(ctx context.Context) (int, error) {
 		}
 		n, err := ix.writePage(ctx, page)
 		if err != nil {
-			return written, err
+			return written, fmt.Errorf("index tenders after %q: %w", after, err)
 		}
 		written += n
 		after = last
@@ -130,26 +140,51 @@ func (ix *Indexer) readPage(ctx context.Context, after string) (*pageTexts, stri
 	return page, last, nil
 }
 
-// writePage stores the page's texts and links in one transaction, so a link
-// never points at a text that was not written.
+// writePage stores the page's texts and links, and removes the links of its
+// tenders without text, in one transaction, so a link never points at a text
+// that was not written.
 func (ix *Indexer) writePage(ctx context.Context, p *pageTexts) (int, error) {
-	if len(p.docIDs) == 0 {
-		return 0, nil
-	}
-	var linked int
+	var written int
 	err := pgx.BeginFunc(ctx, ix.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, insertTextsSQL, p.textIDs, p.bodies); err != nil {
-			return fmt.Errorf("insert %d texts: %w", len(p.textIDs), err)
-		}
-		tag, err := tx.Exec(ctx, linkDocumentsSQL, p.docIDs, p.docTexts)
+		linked, err := link(ctx, tx, p)
 		if err != nil {
-			return fmt.Errorf("link %d tenders: %w", len(p.docIDs), err)
+			return err
 		}
-		linked = int(tag.RowsAffected())
+		unlinked, err := unlink(ctx, tx, p.emptyIDs)
+		if err != nil {
+			return err
+		}
+		written = linked + unlinked
 		return nil
 	})
 	if err != nil {
-		return 0, fmt.Errorf("index tenders %s..%s: %w", p.docIDs[0], p.docIDs[len(p.docIDs)-1], err)
+		return 0, err
 	}
-	return linked, nil
+	return written, nil
+}
+
+// link writes the page's texts and points each tender at its own.
+func link(ctx context.Context, tx pgx.Tx, p *pageTexts) (int, error) {
+	if len(p.docIDs) == 0 {
+		return 0, nil
+	}
+	if _, err := tx.Exec(ctx, insertTextsSQL, p.textIDs, p.bodies); err != nil {
+		return 0, fmt.Errorf("insert %d texts: %w", len(p.textIDs), err)
+	}
+	tag, err := tx.Exec(ctx, linkDocumentsSQL, docKindTender, p.docIDs, p.docTexts)
+	if err != nil {
+		return 0, fmt.Errorf("link %d tenders: %w", len(p.docIDs), err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+func unlink(ctx context.Context, tx pgx.Tx, docIDs []string) (int, error) {
+	if len(docIDs) == 0 {
+		return 0, nil
+	}
+	tag, err := tx.Exec(ctx, unlinkDocumentsSQL, docKindTender, docIDs)
+	if err != nil {
+		return 0, fmt.Errorf("unlink %d tenders without text: %w", len(docIDs), err)
+	}
+	return int(tag.RowsAffected()), nil
 }

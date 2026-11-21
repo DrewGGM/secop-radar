@@ -35,7 +35,7 @@ type Filters struct {
 }
 
 // Request is one search. A zero Variant selects the default one; Limit is
-// clamped to [1, maxLimit] with defaultLimit for zero; Cursor is the
+// clamped to [1, MaxLimit] with defaultLimit for zero; Cursor is the
 // NextCursor of the previous page, or empty for the first one.
 type Request struct {
 	Corpus  Corpus
@@ -69,10 +69,10 @@ type Response struct {
 // ErrInvalidCursor reports a cursor this service did not issue.
 var ErrInvalidCursor = errors.New("cursor inválido")
 
-const (
-	defaultLimit = 20
-	maxLimit     = 100
-)
+const defaultLimit = 20
+
+// MaxLimit is the most hits one page returns; a larger Limit is clamped to it.
+const MaxLimit = 100
 
 // Service answers searches over indexed_text and the catalog tables.
 type Service struct {
@@ -116,8 +116,8 @@ func clampLimit(n int) int {
 	switch {
 	case n <= 0:
 		return defaultLimit
-	case n > maxLimit:
-		return maxLimit
+	case n > MaxLimit:
+		return MaxLimit
 	default:
 		return n
 	}

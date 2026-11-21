@@ -189,7 +189,15 @@ func serve(cfg platform.Config) error {
 	})
 }
 
+// errSnapshotIngest keeps ingestion off a database frozen for evaluation:
+// ingestion works on the wall clock, and new rows would make the snapshot
+// irreproducible (ADR-0007).
+var errSnapshotIngest = errors.New("ingest: RADAR_SNAPSHOT está definido; la ingesta trabaja con el reloj real y no corre con el reloj fijo de una instantánea")
+
 func runIngest(cfg platform.Config, o ingest.Options) error {
+	if cfg.Snapshot != nil {
+		return errSnapshotIngest
+	}
 	return withDB(cfg, func(ctx context.Context, pool *pgxpool.Pool) error {
 		rep, err := ingest.Run(ctx, ingest.Deps{
 			Socrata: socrata.New(socrata.Options{BaseURL: cfg.SocrataBaseURL, AppToken: cfg.SocrataAppToken}),
@@ -212,7 +220,7 @@ func index(cfg platform.Config) error {
 		if err != nil {
 			return err
 		}
-		slog.Info("index finished", slog.Int("documents_linked", n))
+		slog.Info("index finished", slog.Int("links_written", n))
 		return nil
 	})
 }
