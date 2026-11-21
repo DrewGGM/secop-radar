@@ -1,0 +1,59 @@
+# Go rules of docs/quality-baseline.md §1. golangci-lint v2.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - unused
+    - ineffassign
+    - gosec
+    - bodyclose
+    - noctx
+    - sqlclosecheck
+    - rowserrcheck
+    - errorlint
+    - contextcheck
+    - cyclop
+    - funlen
+    - nestif
+    - gocognit
+    - forbidigo
+  settings:
+    cyclop:
+      max-complexity: 10
+    funlen:
+      lines: 60
+      statements: 40
+    nestif:
+      min-complexity: 3
+    gocognit:
+      min-complexity: 15
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^time\.Now$
+          msg: use platform.Clock (ADR-0007)
+        - pattern: ^os\.Getenv$
+          msg: only platform.Load reads the environment
+        - pattern: ^http\.DefaultClient$
+          msg: use a client with explicit timeouts
+        - pattern: ^fmt\.Print.*$
+          msg: log with slog
+        - pattern: ^log\.Print.*$
+          msg: log with slog
+  exclusions:
+    rules:
+      # platform owns the clock and the environment.
+      - path: ^internal/platform/
+        linters: [forbidigo]
+      # Tests may read the wall clock (quality-baseline.md §1).
+      - path: _test\.go$
+        text: time\.Now
+        linters: [forbidigo]
+
+formatters:
+  enable:
+    - gofmt

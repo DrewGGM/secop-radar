@@ -1,0 +1,11 @@
+# Build context of deploy/Dockerfile: only what it copies. Everything else,
+# .env and the raw files under data/ above all, never leaves the machine.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!migrations/
+!web/
+web/node_modules/
+web/dist/

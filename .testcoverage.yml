@@ -1,0 +1,29 @@
+# Statement coverage per package, by criticality (docs/testing-strategy.md §2).
+# With the compose database up:
+#   go test -tags integration -coverpkg=./internal/... -coverprofile=cover.out ./internal/...
+#   go tool go-test-coverage --config=.testcoverage.yml
+# The profile includes the integration tests and counts statements covered by
+# any package's tests: catalog has no tests of its own and is exercised through
+# ingest against PostgreSQL, and the SQL halves of ingest and search are only
+# reachable with a real database.
+profile: cover.out
+
+threshold:
+  # MEDIA, the lowest criticality with code: platform and, when they land,
+  # embed, llm and mcpserver.
+  package: 70
+
+# Paths are relative to the module root. First match wins; budget and the
+# sqlqa guard join the ALTA rule with their tasks.
+override:
+  # ALTA: privacy of ingestion.
+  - path: ^internal/ingest$
+    threshold: 90
+  # MEDIA-ALTA.
+  - path: ^internal/(socrata|catalog|search|match|graph|toolset|agent|httpapi|snapshot)$
+    threshold: 80
+
+# CI keeps the breakdown of the last main build and fails a branch whose total
+# coverage is more than 2 points below it.
+diff:
+  threshold: -2

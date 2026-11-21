@@ -1,6 +1,17 @@
-# Laboratory stack. The database listens on 54329 so it does not collide with a
-# local PostgreSQL, and only on loopback: its credentials are lab defaults.
+# Laboratory stack, and the one CI runs with the sample of testdata/sample.
+# The database listens on 54329 so it does not collide with a local
+# PostgreSQL, and every port only on loopback: the credentials are lab
+# defaults. Nothing here needs third-party credentials.
 name: secop-radar
+
+x-radar: &radar
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  environment: &radar-env
+    RADAR_DEPLOYMENT: lab
+    RADAR_DATABASE_URL: postgres://radar:radar@db:5432/radar?sslmode=disable
+    RADAR_LOG_LEVEL: info
 
 services:
   db:
@@ -19,6 +30,39 @@ services:
       timeout: 5s
       retries: 30
       start_period: 5s
+
+  # Loads the sample and exits. It runs without RADAR_SNAPSHOT because
+  # ingestion works on the wall clock (ADR-0007). Every step is idempotent, so
+  # each `up` can run it again on a database it already seeded.
+  seed:
+    <<: *radar
+    entrypoint: ["sh", "-c"]
+    command:
+      - radar migrate && radar ingest --dataset tenders --from-raw /sample && radar index
+    volumes:
+      - ../testdata/sample:/sample:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # Serves the API and the interface with "now" frozen at the date of the
+  # sample, so half of its tenders are open. RADAR_SNAPSHOT overrides it, for
+  # instance with the date of a restored evaluation snapshot. RADAR_APP_PORT
+  # moves the host port when 8080 is taken.
+  app:
+    <<: *radar
+    environment:
+      <<: *radar-env
+      RADAR_SNAPSHOT: ${RADAR_SNAPSHOT:-2026-11-20T00:00:00Z}
+    ports:
+      - "127.0.0.1:${RADAR_APP_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
 volumes:
   db-data:
