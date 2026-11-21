@@ -1,0 +1,26 @@
+# Probe of the public instance every six hours (quality-baseline §4): a red
+# run is the alert, through GitHub's notification. Not hourly, so as not to
+# spend Neon's 100 CU-hours a month waking the database (ADR-0002). It needs
+# no secret, only the repository variable RADAR_DEMO_URL.
+name: Probe
+
+on:
+  schedule:
+    - cron: "7 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: scripts/probe.sh "$RADAR_DEMO_URL"
+        env:
+          RADAR_DEMO_URL: ${{ vars.RADAR_DEMO_URL }}
+        run: scripts/probe.sh "$RADAR_DEMO_URL"

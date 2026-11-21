@@ -1,0 +1,117 @@
+# Deploys the public instance to Cloud Run (docs/measurements/T-008-alojamiento.md)
+# after CI passes on a push to main: build the image, tag it with the commit,
+# migrate the public database, deploy with at most one instance and run the
+# smoke test; if the smoke test fails, the previous image goes back.
+#
+# The protected environment `demo` holds the secrets RADAR_DEMO_DATABASE_URL,
+# GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT, and the variables
+# GCP_PROJECT_ID, GCP_REGION and GCP_RUNTIME_SERVICE_ACCOUNT; RADAR_DEMO_URL
+# is a repository variable because probe.yml reads it without the environment.
+# The service reads its database URL from the Secret Manager secret
+# radar-demo-database-url, never from a plain environment variable (TH-29).
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A deploy never cancels another half way: the second waits.
+concurrency:
+  group: deploy-demo
+  cancel-in-progress: false
+
+env:
+  SERVICE: radar
+  REPOSITORY: radar
+
+jobs:
+  deploy:
+    # A fork's pull request can run CI on a branch called main; only a push
+    # to this repository deploys (TH-26).
+    if: >-
+      github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: demo
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Build and push the image tagged with the commit
+        id: image
+        run: |
+          image="$REGION-docker.pkg.dev/$PROJECT/$REPOSITORY/$SERVICE:$SHA"
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -f deploy/Dockerfile -t "$image" .
+          docker push "$image"
+          echo "ref=$image" >>"$GITHUB_OUTPUT"
+      # Empty on the first deploy, when the service does not exist yet.
+      - name: Remember the image now serving
+        id: previous
+        run: |
+          image="$(gcloud run services describe "$SERVICE" --region "$REGION" \
+            --format='value(spec.template.spec.containers[0].image)' 2>/dev/null || true)"
+          echo "image=$image" >>"$GITHUB_OUTPUT"
+          echo "previous image: ${image:-none}"
+      # Migrations go forward only and stay compatible with the code still
+      # serving (quality-baseline §7), so they run before the new revision.
+      - name: radar migrate
+        env:
+          RADAR_DATABASE_URL: ${{ secrets.RADAR_DEMO_DATABASE_URL }}
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: docker run --rm -e RADAR_DEPLOYMENT=demo -e RADAR_DATABASE_URL "$IMAGE" migrate
+      # Request-based billing with no minimum instances is what the free tier
+      # covers (A-4); max-instances=1 caps the bill (R-5).
+      - name: Deploy with at most one instance
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+          RUNTIME_SA: ${{ vars.GCP_RUNTIME_SERVICE_ACCOUNT }}
+        run: >-
+          gcloud run deploy "$SERVICE"
+          --image "$IMAGE"
+          --region "$REGION"
+          --service-account "$RUNTIME_SA"
+          --port 8080
+          --cpu 1
+          --memory 512Mi
+          --min-instances 0
+          --max-instances 1
+          --cpu-throttling
+          --allow-unauthenticated
+          --set-env-vars RADAR_DEPLOYMENT=demo,RADAR_LOG_LEVEL=info
+          --set-secrets RADAR_DATABASE_URL=radar-demo-database-url:latest
+          --quiet
+      - name: scripts/smoke.sh "$RADAR_DEMO_URL"
+        id: smoke
+        env:
+          RADAR_DEMO_URL: ${{ vars.RADAR_DEMO_URL }}
+        run: scripts/smoke.sh "$RADAR_DEMO_URL"
+      # The job stays red after a rollback: the commit did not ship.
+      - name: Roll back to the previous image
+        if: failure() && steps.smoke.outcome == 'failure' && steps.previous.outputs.image != ''
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.image }}
+          RADAR_DEMO_URL: ${{ vars.RADAR_DEMO_URL }}
+        run: |
+          gcloud run deploy "$SERVICE" --image "$PREVIOUS" --region "$REGION" --max-instances 1 --quiet
+          scripts/smoke.sh "$RADAR_DEMO_URL"
