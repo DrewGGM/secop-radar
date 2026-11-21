@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"secop-radar/internal/catalog"
 	"secop-radar/internal/httpapi"
 	"secop-radar/internal/ingest"
@@ -140,7 +142,9 @@ func newLogger(w io.Writer, level slog.Level) *slog.Logger {
 	}))
 }
 
-func serve(cfg platform.Config) error {
+// withDB runs f with a context cancelled by SIGINT or SIGTERM and an open
+// pool, closed when f returns.
+func withDB(cfg platform.Config, f func(ctx context.Context, pool *pgxpool.Pool) error) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -149,59 +153,50 @@ func serve(cfg platform.Config) error {
 		return err
 	}
 	defer pool.Close()
+	return f(ctx, pool)
+}
 
-	srv := httpapi.NewServer(cfg, httpapi.Deps{DB: pool})
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	slog.Info("serving", slog.String("addr", cfg.HTTPAddr), slog.String("deployment", cfg.Deployment))
+func serve(cfg platform.Config) error {
+	return withDB(cfg, func(ctx context.Context, pool *pgxpool.Pool) error {
+		srv := httpapi.NewServer(cfg, httpapi.Deps{DB: pool})
+		errc := make(chan error, 1)
+		go func() { errc <- srv.ListenAndServe() }()
+		slog.Info("serving", slog.String("addr", cfg.HTTPAddr), slog.String("deployment", cfg.Deployment))
 
-	select {
-	case err := <-errc:
-		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
-	case <-ctx.Done():
-	}
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
-	}
-	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
-	}
-	return nil
+		select {
+		case err := <-errc:
+			return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
+		case <-ctx.Done():
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown: %w", err)
+		}
+		if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
+		}
+		return nil
+	})
 }
 
 func runIngest(cfg platform.Config, o ingest.Options) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	pool, err := platform.OpenDB(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	rep, err := ingest.Run(ctx, ingest.Deps{
-		Socrata: socrata.New(socrata.Options{BaseURL: cfg.SocrataBaseURL, AppToken: cfg.SocrataAppToken}),
-		Catalog: catalog.NewStore(pool),
-		RawDir:  cfg.RawDir,
-		Config:  cfg,
-	}, o)
-	if err != nil {
-		return err
-	}
-	slog.Info("ingest finished", slog.String("run_id", rep.RunID.String()), slog.String("dataset", string(o.Dataset)),
-		slog.Int("rows_seen", rep.RowsSeen), slog.Int("rows_changed", rep.RowsChanged))
-	return nil
+	return withDB(cfg, func(ctx context.Context, pool *pgxpool.Pool) error {
+		rep, err := ingest.Run(ctx, ingest.Deps{
+			Socrata: socrata.New(socrata.Options{BaseURL: cfg.SocrataBaseURL, AppToken: cfg.SocrataAppToken}),
+			Catalog: catalog.NewStore(pool),
+			RawDir:  cfg.RawDir,
+			Config:  cfg,
+		}, o)
+		if err != nil {
+			return err
+		}
+		slog.Info("ingest finished", slog.String("run_id", rep.RunID.String()), slog.String("dataset", string(o.Dataset)),
+			slog.Int("rows_seen", rep.RowsSeen), slog.Int("rows_changed", rep.RowsChanged))
+		return nil
+	})
 }
 
 func migrate(cfg platform.Config) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	pool, err := platform.OpenDB(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	return platform.Migrate(ctx, pool)
+	return withDB(cfg, platform.Migrate)
 }

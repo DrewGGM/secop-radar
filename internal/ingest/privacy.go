@@ -3,6 +3,8 @@ package ingest
 import (
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // freeText are the columns written by people rather than by the platform,
@@ -15,12 +17,15 @@ var freeText = map[string]bool{
 }
 
 // docStart matches a document type, the connectors that usually follow it
-// ("de ciudadanía", "No.", "N°", ":") and the first digit of the number. The
-// keywords carry no leading word boundary on purpose: the source glues words
-// together ("identificadoconNIT"), and scrubbing a little too much is the
-// safe side.
-var docStart = regexp.MustCompile(`(?i)(?:c\.?\s?c\.?|c[eé]dulas?(?:\s+de\s+(?:ciudadan[ií]a|extranjer[ií]a))?|nit|documento(?:\s+de\s+identidad)?|identificaci[oó]n)` +
-	`[\s.:#°º]*(?:(?:no|nro|n[uú]mero|n)[\s.:#°º]*)?\d`)
+// ("de ciudadanía", "No.", "Núm.", "N°", ":") and the first digit of the
+// number. The keywords carry no leading word boundary on purpose: the source
+// glues words together ("identificadoconNIT"), and scrubbing a little too
+// much is the safe side. Spaces include \p{Zs} because text pasted from Word
+// or PDF brings non-breaking spaces, which \s does not cover in Go.
+var docStart = regexp.MustCompile(`(?i)(?:c\.?[\s\p{Zs}]?c\.?` +
+	`|c[eé]dulas?(?:[\s\p{Zs}]+(?:de[\s\p{Zs}]+)?(?:ciudadan[ií]a|extranjer[ií]a))?` +
+	`|nit|documento(?:[\s\p{Zs}]+de[\s\p{Zs}]+identidad)?|identificaci[oó]n)` +
+	`[\s\p{Zs}.:#°º]*(?:(?:no|nro|n[uú]m(?:ero)?|n)[\s\p{Zs}.:#°º]*)?\d`)
 
 const (
 	minDocDigits = 6
@@ -30,8 +35,8 @@ const (
 
 // ScrubText replaces every number of 6 to 11 digits announced by "C.C.",
 // "CC", "cédula", "NIT", "documento" or "identificación" with [DOC]. The
-// number may group its thousands with dots, commas or spaces and may end in a
-// verification digit ("900.123.456-7"). Applying it twice gives the same text
+// number may group its thousands with dots, commas, spaces or apostrophes
+// ("1'012.345.678") and may end in a verification digit ("900.123.456-7"). Applying it twice gives the same text
 // as applying it once, so raw files can be transformed again on reload.
 func ScrubText(s string) string {
 	starts := docStart.FindAllStringIndex(s, -1)
@@ -60,24 +65,31 @@ func ScrubText(s string) string {
 // glue two numbers into one that is too long to be scrubbed.
 func numberEnd(s string, i int) (end, digits int) {
 	for i < len(s) {
-		switch {
-		case isDigit(s[i]):
+		if isDigit(s[i]) {
 			digits++
 			i++
-		case (s[i] == '.' || s[i] == ',' || s[i] == ' ') && thousandsGroup(s, i+1):
-			i++
-		default:
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !groupSeparator(r) || !thousandsGroup(s, i+size) {
 			return i, digits
 		}
+		i += size
 	}
 	return i, digits
+}
+
+// groupSeparator accepts the apostrophe, straight or typographic, because the
+// traditional Colombian notation marks millions with it.
+func groupSeparator(r rune) bool {
+	return r == '.' || r == ',' || r == '\'' || r == '\u2019' || unicode.Is(unicode.Zs, r)
 }
 
 func thousandsGroup(s string, i int) bool {
 	return digitAt(s, i) && digitAt(s, i+1) && digitAt(s, i+2) && !digitAt(s, i+3)
 }
 
-// checkDigitEnd extends a match over a trailing "-7", " - 7" or "-7" style
+// checkDigitEnd extends a match over a trailing "-7", "- 7" or " - 7"
 // verification digit, but not over "-78", which is something else.
 func checkDigitEnd(s string, i int) int {
 	j := skipSpace(s, i)

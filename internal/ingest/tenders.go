@@ -24,7 +24,8 @@ import (
 )
 
 // Deps are the collaborators of Run. One socrata.Client must serve every
-// ingestion so that its governor bounds the total load on the source.
+// ingestion so that its governor bounds the total load on the source. RawDir
+// is the only raw-file root Run reads; from Config it uses only Datasets.
 type Deps struct {
 	Socrata *socrata.Client
 	Catalog *catalog.Store
@@ -63,7 +64,11 @@ var errBusy = errors.New("another ingestion of this dataset holds the lock")
 const (
 	// A session lock dies with its connection, so a crashed run never leaves
 	// the dataset locked.
-	tryLockSQL   = `SELECT pg_try_advisory_lock(hashtextextended('radar.ingest.' || $1, 0))`
+	tryLockSQL = `SELECT pg_try_advisory_lock(hashtextextended('radar.ingest.' || $1, 0))`
+	// While the lock is held no other run of the dataset is alive, so a row
+	// still 'running' belongs to a process that died before recording its end.
+	closeAbandonedSQL = `UPDATE ingest_run SET status = 'failed', finished_at = now(), failure_reason = 'abandoned'
+    WHERE dataset = $1 AND status = 'running'`
 	startRunSQL  = `INSERT INTO ingest_run (run_id, dataset, started_at, status) VALUES ($1, $2, now(), 'running')`
 	finishRunSQL = `UPDATE ingest_run SET finished_at = now(), status = $2, rows_seen = $3, rows_changed = $4,
     watermark = $5, failure_reason = NULLIF($6, '') WHERE run_id = $1`
@@ -85,18 +90,22 @@ func Run(ctx context.Context, d Deps, o Options) (Report, error) {
 	}
 	defer release()
 
-	rep := Report{RunID: uuid.New()}
-	if _, err := pool.Exec(ctx, startRunSQL, rep.RunID, string(o.Dataset)); err != nil {
-		return Report{}, fmt.Errorf("ingest %s: record run start: %w", o.Dataset, err)
+	rep, err := startRun(ctx, pool, o.Dataset)
+	if err != nil {
+		return Report{}, fmt.Errorf("ingest %s: %w", o.Dataset, err)
 	}
 	rawDir := ""
 	if rawRoot != "" {
 		rawDir = filepath.Join(rawRoot, string(o.Dataset), rep.RunID.String())
 	}
-	watermark, runErr := load(ctx, d.Catalog, pages, rawDir, &rep)
+	watermark, runErr := load(ctx, d.Catalog, o.Dataset, pages, rawDir, &rep)
 	rep.Status = statusSucceeded
 	if runErr != nil {
-		rep.Status, rep.FailureReason = statusFailed, runErr.Error()
+		// Rows arrive ordered by id, not by date, so the newest date seen
+		// before a failure says nothing about the rows still unread: only a
+		// succeeded run may leave a watermark to resume from.
+		watermark = nil
+		rep.Status, rep.FailureReason = statusFailed, failureReason(runErr)
 	}
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
@@ -107,6 +116,30 @@ func Run(ctx context.Context, d Deps, o Options) (Report, error) {
 		return rep, fmt.Errorf("ingest %s run %s: %w", o.Dataset, rep.RunID, runErr)
 	}
 	return rep, nil
+}
+
+// startRun closes the rows of runs that died and records the new one. Its id
+// is a UUIDv7, so the raw directories named after it sort in the order the
+// runs happened, the order a rebuild from raw files must follow.
+func startRun(ctx context.Context, pool *pgxpool.Pool, d Dataset) (Report, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Report{}, fmt.Errorf("new run id: %w", err)
+	}
+	if _, err := pool.Exec(ctx, closeAbandonedSQL, string(d)); err != nil {
+		return Report{}, fmt.Errorf("close abandoned runs: %w", err)
+	}
+	if _, err := pool.Exec(ctx, startRunSQL, id, string(d)); err != nil {
+		return Report{}, fmt.Errorf("record run start: %w", err)
+	}
+	return Report{RunID: id}, nil
+}
+
+// failureReason makes the error storable: it can quote the source's own
+// response, cut at a byte limit, and PostgreSQL text rejects both NUL bytes
+// and broken UTF-8, which would leave the run marked 'running'.
+func failureReason(err error) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(err.Error(), "\x00", ""), "\uFFFD")
 }
 
 // pagesFor picks the source of the run and, for the API, the root under which
@@ -155,13 +188,13 @@ func lockDataset(ctx context.Context, pool *pgxpool.Pool, d Dataset) (release fu
 
 // load consumes pages and returns the newest source update seen, the run's
 // watermark.
-func load(ctx context.Context, st *catalog.Store, pages iter.Seq2[socrata.Page, error], rawDir string, rep *Report) (*time.Time, error) {
+func load(ctx context.Context, st *catalog.Store, d Dataset, pages iter.Seq2[socrata.Page, error], rawDir string, rep *Report) (*time.Time, error) {
 	var watermark *time.Time
 	for p, err := range pages {
 		if err != nil {
 			return watermark, err
 		}
-		tenders, changed, err := loadPage(ctx, st, p, rawDir)
+		tenders, changed, err := loadPage(ctx, st, d, p, rawDir)
 		if err != nil {
 			return watermark, fmt.Errorf("page at offset %d: %w", p.Offset, err)
 		}
@@ -180,8 +213,8 @@ func load(ctx context.Context, st *catalog.Store, pages iter.Seq2[socrata.Page, 
 
 // loadPage transforms one page before anything else touches it, then writes
 // the raw file (when rawDir is set) and the catalog rows.
-func loadPage(ctx context.Context, st *catalog.Store, p socrata.Page, rawDir string) ([]catalog.Tender, int, error) {
-	rows := transform(DatasetTenders, p.Rows)
+func loadPage(ctx context.Context, st *catalog.Store, d Dataset, p socrata.Page, rawDir string) ([]catalog.Tender, int, error) {
+	rows := transform(d, p.Rows)
 	if rawDir != "" {
 		if err := writeRawPage(rawDir, p.Offset, rows); err != nil {
 			return nil, 0, err
@@ -208,14 +241,16 @@ var bogota = time.FixedZone("COT", -5*60*60)
 
 const floatingLayout = "2006-01-02T15:04:05"
 
-// tendersQuery pages by id_del_proceso, a stable key, and filters on the
-// last-publication date, the dataset's incremental watermark (data-sources.md §5).
+// tendersQuery filters on the last-publication date, the dataset's incremental
+// watermark (data-sources.md §5), and pages by id_del_proceso. That id repeats
+// in the source (CO1.REQ.10457245 has two rows), and $offset over tied rows may
+// skip or repeat one at a page border, so the system row id breaks the ties.
 func tendersQuery(dataset string, since time.Time) socrata.Query {
 	return socrata.Query{
 		Dataset: dataset,
 		Select:  Allowlist(DatasetTenders),
 		Where:   fmt.Sprintf("fecha_de_ultima_publicaci >= '%s'", since.In(bogota).Format(floatingLayout)),
-		Order:   "id_del_proceso",
+		Order:   "id_del_proceso,:id",
 	}
 }
 

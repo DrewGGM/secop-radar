@@ -201,19 +201,30 @@ func sourceViolations(module string, pkgs []listedPackage) ([]string, error) {
 	for _, p := range pkgs {
 		rel := view(module, p).rel
 		for _, name := range slices.Concat(p.GoFiles, p.CgoFiles) {
-			file := filepath.Join(p.Dir, name)
-			uses, err := qualifiedUses(file, nil)
+			fv, err := fileViolations(filepath.Join(p.Dir, name), rel)
 			if err != nil {
 				return nil, err
 			}
-			for _, use := range uses {
-				if use == "time.Now" && rel != "internal/platform" {
-					v = append(v, fmt.Sprintf("%s uses time.Now; use platform.Clock", file))
-				}
-				if slices.Contains(outboundHTTP, use) && !slices.Contains(outboundAllowed, rel) {
-					v = append(v, fmt.Sprintf("rule 3: %s uses %s; outbound HTTP belongs to %v", file, use, outboundAllowed))
-				}
-			}
+			v = append(v, fv...)
+		}
+	}
+	return v, nil
+}
+
+// fileViolations applies the rules of sourceViolations to one file of the
+// package at rel.
+func fileViolations(file, rel string) ([]string, error) {
+	uses, err := qualifiedUses(file, nil)
+	if err != nil {
+		return nil, err
+	}
+	var v []string
+	for _, use := range uses {
+		if use == "time.Now" && rel != "internal/platform" {
+			v = append(v, fmt.Sprintf("%s uses time.Now; use platform.Clock (T-005)", file))
+		}
+		if slices.Contains(outboundHTTP, use) && !slices.Contains(outboundAllowed, rel) {
+			v = append(v, fmt.Sprintf("rule 3: %s uses %s; outbound HTTP belongs to %v", file, use, outboundAllowed))
 		}
 	}
 	return v, nil

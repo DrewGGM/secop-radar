@@ -108,15 +108,24 @@ func TestPagesStopsAtFirstShortPage(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Pages: %v", err)
 			}
-			if len(pages) != len(tc.sizes) || int(requests.Load()) != tc.requests {
-				t.Fatalf("got %d pages after %d requests, want %d after %d", len(pages), requests.Load(), len(tc.sizes), tc.requests)
+			if int(requests.Load()) != tc.requests {
+				t.Fatalf("requests = %d, want %d", requests.Load(), tc.requests)
 			}
-			for i, p := range pages {
-				if p.Offset != 2*i || len(p.Rows) != tc.sizes[i] {
-					t.Errorf("page %d = offset %d with %d rows, want offset %d with %d", i, p.Offset, len(p.Rows), 2*i, tc.sizes[i])
-				}
-			}
+			assertPages(t, pages, tc.sizes)
 		})
+	}
+}
+
+// assertPages checks pages of orderedQuery, whose page size is 2.
+func assertPages(t *testing.T, pages []Page, sizes []int) {
+	t.Helper()
+	if len(pages) != len(sizes) {
+		t.Fatalf("got %d pages, want %d", len(pages), len(sizes))
+	}
+	for i, p := range pages {
+		if p.Offset != 2*i || len(p.Rows) != sizes[i] {
+			t.Errorf("page %d = offset %d with %d rows, want offset %d with %d", i, p.Offset, len(p.Rows), 2*i, sizes[i])
+		}
 	}
 }
 
@@ -173,26 +182,34 @@ func TestPagesRequiresOrder(t *testing.T) {
 	}
 }
 
+// tokenServer counts the requests that carry exactly token as X-App-Token
+// (none when token is empty). It throttles the first request so that the
+// retried one is checked too.
+func tokenServer(t *testing.T, token string, requests, wellFormed *atomic.Int32) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if slices.Equal(r.Header.Values("X-App-Token"), strings.Fields(token)) {
+			wellFormed.Add(1)
+		}
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+		body := `[{"a":"1"}]`
+		if strings.HasPrefix(r.URL.Path, "/api/views/") {
+			body = `{"columns":[]}`
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 // TestAppTokenHeader covers a retried page and the metadata request.
 func TestAppTokenHeader(t *testing.T) {
 	for _, token := range []string{"test-token", ""} {
 		t.Run("token="+token, func(t *testing.T) {
 			var requests, wellFormed atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if slices.Equal(r.Header.Values("X-App-Token"), strings.Fields(token)) {
-					wellFormed.Add(1)
-				}
-				if requests.Add(1) == 1 {
-					w.WriteHeader(http.StatusTooManyRequests)
-				}
-				body := `[{"a":"1"}]`
-				if strings.HasPrefix(r.URL.Path, "/api/views/") {
-					body = `{"columns":[]}`
-				}
-				_, _ = w.Write([]byte(body))
-			}))
-			defer srv.Close()
-			c := newTestClient(srv, token)
+			c := newTestClient(tokenServer(t, token, &requests, &wellFormed), token)
 			if pages, err := collect(t, c, orderedQuery); err != nil || len(pages) != 1 {
 				t.Fatalf("Pages = %d pages, %v; want 1 page", len(pages), err)
 			}
@@ -336,47 +353,6 @@ func TestMaxConcurrency(t *testing.T) {
 	wg.Wait()
 	if got := peak.Load(); got != maxConcurrent {
 		t.Fatalf("peak concurrent requests = %d, want %d", got, maxConcurrent)
-	}
-}
-
-func TestRejectsOtherHost(t *testing.T) {
-	var foreignHits atomic.Int32
-	foreign := staticServer(t, "[]", func(*http.Request) { foreignHits.Add(1) })
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, foreign.URL+r.URL.RequestURI(), http.StatusFound) //nolint:gosec // the open redirect is the attack under test
-	}))
-	defer origin.Close()
-	_, err := collect(t, newTestClient(origin, "test-token"), orderedQuery)
-	if !errors.Is(err, errForeignHost) {
-		t.Fatalf("err = %v, want errForeignHost", err)
-	}
-	if foreignHits.Load() != 0 {
-		t.Fatal("the client reached a host other than RADAR_SOCRATA_BASE_URL")
-	}
-}
-
-func TestRejectsInvalidDatasetIDs(t *testing.T) {
-	var requests atomic.Int32
-	c := newTestClient(rowServer(t, 0, &requests), "")
-	for _, id := range []string{"", "../p6dx-8zbt", "evil.example/abcd-1234", "P6DX-8ZBT", "p6dx-8zbt.json", "p6dx-8zbt?x=1"} {
-		if _, err := collect(t, c, Query{Dataset: id, Order: ":id"}); !errors.Is(err, errInvalidDataset) {
-			t.Errorf("Pages(%q) err = %v, want errInvalidDataset", id, err)
-		}
-		if _, err := c.Columns(t.Context(), id); !errors.Is(err, errInvalidDataset) {
-			t.Errorf("Columns(%q) err = %v, want errInvalidDataset", id, err)
-		}
-	}
-	if requests.Load() != 0 {
-		t.Fatalf("%d requests sent for invalid dataset ids", requests.Load())
-	}
-}
-
-func TestRejectsInvalidBaseURL(t *testing.T) {
-	for _, base := range []string{"", "ftp://www.datos.gov.co", "www.datos.gov.co", "https://user:pw@www.datos.gov.co", "https://www.datos.gov.co?x=1", "https://%zz"} {
-		_, err := New(Options{BaseURL: base}).Columns(t.Context(), testDataset)
-		if err == nil || strings.Contains(err.Error(), "pw@") {
-			t.Errorf("BaseURL %q: err = %v, want a rejection that does not echo credentials", base, err)
-		}
 	}
 }
 

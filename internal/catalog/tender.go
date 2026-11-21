@@ -80,7 +80,9 @@ ON CONFLICT (buyer_id) DO UPDATE SET
 WHERE buyer.row_hash IS DISTINCT FROM EXCLUDED.row_hash`
 
 // xmax is zero only on a freshly inserted row, which tells inserts from
-// updates without a second query.
+// updates without a second query. A version older than the stored one is left
+// alone, so loading raw directories out of order cannot bring a tender back
+// to stale values.
 const upsertTendersSQL = `
 INSERT INTO tender (tender_id, portfolio_id, buyer_id, title, description, method, base_price,
     published_at, bids_due_at, unspsc, unique_bidders, awarded, url, source_updated_at, row_hash)
@@ -100,6 +102,8 @@ ON CONFLICT (tender_id) DO UPDATE SET
     unique_bidders = EXCLUDED.unique_bidders, awarded = EXCLUDED.awarded, url = EXCLUDED.url,
     source_updated_at = EXCLUDED.source_updated_at, row_hash = EXCLUDED.row_hash
 WHERE tender.row_hash IS DISTINCT FROM EXCLUDED.row_hash
+  AND (tender.source_updated_at IS NULL OR EXCLUDED.source_updated_at IS NULL
+       OR EXCLUDED.source_updated_at >= tender.source_updated_at)
 RETURNING xmax = 0`
 
 // UpsertBuyers writes bs in one statement. A buyer repeated in bs keeps its
@@ -167,8 +171,10 @@ func (c *tenderColumns) add(t Tender) error {
 }
 
 // UpsertTenders writes ts in one statement and rewrites a stored tender only
-// when its content changed. Buyers referenced by ts must exist already. A
-// tender repeated in ts keeps its last version and is counted once.
+// when its content changed and the incoming version is not older than the
+// stored one; an older version counts as Unchanged. Buyers referenced by ts
+// must exist already. A tender repeated in ts keeps its last version and is
+// counted once.
 func (s *Store) UpsertTenders(ctx context.Context, ts []Tender) (UpsertStats, error) {
 	ts = lastByKey(ts, func(t Tender) string { return t.TenderID })
 	if len(ts) == 0 {

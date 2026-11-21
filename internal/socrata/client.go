@@ -31,7 +31,9 @@ const (
 	pageTimeout = 60 * time.Second
 	backoffBase = time.Second
 	backoffCap  = 30 * time.Second
-	// maxBodyBytes bounds memory if the source ever sends an unbounded body.
+	// maxBodyBytes bounds the bytes read from one response, not memory: the
+	// rows decode to maps several times the size of their JSON. Its value
+	// follows the page size, which T-009 measures (A-5).
 	maxBodyBytes      = 1 << 30
 	errorSnippetBytes = 512
 	maxRedirects      = 10
@@ -124,7 +126,7 @@ func parseBaseURL(raw string) (*url.URL, error) {
 // another host would leak the token and accept data from an unknown source.
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != c.base.Scheme || req.URL.Host != c.base.Host {
-		return fmt.Errorf("%w: %s", errForeignHost, req.URL.Host)
+		return fmt.Errorf("%w: %s://%s", errForeignHost, req.URL.Scheme, req.URL.Host)
 	}
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("stopped after %d redirects", maxRedirects)
@@ -136,17 +138,10 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 // shorter than PageSize. An error is yielded once and ends the sequence.
 func (c *Client) Pages(ctx context.Context, q Query) iter.Seq2[Page, error] {
 	return func(yield func(Page, error) bool) {
-		if err := c.checkDataset(q.Dataset); err != nil {
+		size, err := c.pageSize(q)
+		if err != nil {
 			yield(Page{}, err)
 			return
-		}
-		if q.Order == "" {
-			yield(Page{}, fmt.Errorf("socrata: query on %s needs Order for stable paging", q.Dataset))
-			return
-		}
-		size := q.PageSize
-		if size <= 0 {
-			size = defaultPageSize
 		}
 		for offset := 0; ; offset += size {
 			var rows []map[string]any
@@ -162,6 +157,20 @@ func (c *Client) Pages(ctx context.Context, q Query) iter.Seq2[Page, error] {
 			}
 		}
 	}
+}
+
+// pageSize validates q before any request is sent and resolves its page size.
+func (c *Client) pageSize(q Query) (int, error) {
+	if err := c.checkDataset(q.Dataset); err != nil {
+		return 0, err
+	}
+	if q.Order == "" {
+		return 0, fmt.Errorf("socrata: query on %s needs Order for stable paging", q.Dataset)
+	}
+	if q.PageSize <= 0 {
+		return defaultPageSize, nil
+	}
+	return q.PageSize, nil
 }
 
 func (c *Client) pageURL(q Query, size, offset int) *url.URL {

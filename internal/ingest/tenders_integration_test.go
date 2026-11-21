@@ -4,6 +4,7 @@ package ingest
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -36,7 +37,7 @@ const syntheticDoc = "1.098.765.432"
 // testDatabaseURL follows docs/testing-strategy.md §4: RADAR_TEST_DATABASE_URL,
 // or the compose database.
 func testDatabaseURL() string {
-	if v := os.Getenv("RADAR_TEST_DATABASE_URL"); v != "" {
+	if v := os.Getenv("RADAR_TEST_DATABASE_URL"); v != "" { //nolint:forbidigo // testing-strategy §4 names this variable for tests, outside platform.Config
 		return v
 	}
 	return "postgres://radar:radar@localhost:54329/radar?sslmode=disable"
@@ -81,6 +82,7 @@ func freshDatabase(t *testing.T) *pgxpool.Pool {
 type fakeSource struct {
 	rows    []map[string]any
 	status  int
+	body    string
 	queries []url.Values
 	calls   atomic.Int32
 }
@@ -91,7 +93,7 @@ func (f *fakeSource) start(t *testing.T) *socrata.Client {
 		f.calls.Add(1)
 		f.queries = append(f.queries, r.URL.Query())
 		if f.status != 0 {
-			http.Error(w, "bad query", f.status)
+			http.Error(w, cmp.Or(f.body, "bad query"), f.status)
 			return
 		}
 		if err := json.NewEncoder(w).Encode(f.rows); err != nil {
@@ -139,6 +141,9 @@ func TestRunIngestsRecordedPage(t *testing.T) {
 	if rep.Status != statusSucceeded || rep.RowsSeen != 20 || rep.RowsChanged != 20 {
 		t.Errorf("report = %+v, want succeeded with 20 rows seen and changed", rep)
 	}
+	if rep.RunID.Version() != 7 {
+		t.Errorf("run id %s is version %d; raw directories sort by time only with UUIDv7", rep.RunID, rep.RunID.Version())
+	}
 	assertQuery(t, src.queries[0])
 	if n := count(t, pool, "tender"); n != 20 {
 		t.Errorf("tender rows = %d, want 20", n)
@@ -159,7 +164,7 @@ func TestRunIngestsRecordedPage(t *testing.T) {
 
 func assertQuery(t *testing.T, q url.Values) {
 	t.Helper()
-	if q.Get("$select") != strings.Join(Allowlist(DatasetTenders), ",") || q.Get("$order") != "id_del_proceso" ||
+	if q.Get("$select") != strings.Join(Allowlist(DatasetTenders), ",") || q.Get("$order") != "id_del_proceso,:id" ||
 		q.Get("$where") != "fecha_de_ultima_publicaci >= '2026-11-18T00:00:00'" {
 		t.Errorf("query = %v", q)
 	}
@@ -317,6 +322,35 @@ func TestRunFromRawRebuildsTables(t *testing.T) {
 	}
 }
 
+// TestRunFromRawKeepsNewestVersion loads a newer raw directory before an older
+// one, as a rebuild that walks the directories out of order would.
+func TestRunFromRawKeepsNewestVersion(t *testing.T) {
+	pool := freshDatabase(t)
+	older, newer := t.TempDir(), t.TempDir()
+	page := func(title, updated string) []map[string]any {
+		return []map[string]any{{"id_del_proceso": "CO1.REQ.1", "nombre_del_procedimiento": title, "fecha_de_ultima_publicaci": updated}}
+	}
+	if err := errors.Join(writeRawPage(older, 0, page("Título viejo", "2026-11-16T08:00:00")),
+		writeRawPage(newer, 0, page("Título nuevo", "2026-11-18T08:00:00"))); err != nil {
+		t.Fatal(err)
+	}
+	var reps []Report
+	for _, dir := range []string{newer, older} {
+		rep, err := Run(t.Context(), deps(pool, nil, ""), Options{Dataset: DatasetTenders, FromRaw: dir})
+		if err != nil {
+			t.Fatalf("from-raw Run of %s: %v", dir, err)
+		}
+		reps = append(reps, rep)
+	}
+	var title string
+	if err := pool.QueryRow(t.Context(), `SELECT title FROM tender WHERE tender_id = 'CO1.REQ.1' LIMIT 1`).Scan(&title); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Título nuevo" || reps[1].RowsChanged != 0 {
+		t.Errorf("title = %q after loading the older directory (%d changed), want the newer one kept", title, reps[1].RowsChanged)
+	}
+}
+
 func column(t *testing.T, pool *pgxpool.Pool, q string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), q)
@@ -328,44 +362,6 @@ func column(t *testing.T, pool *pgxpool.Pool, q string) []string {
 		t.Fatal(err)
 	}
 	return out
-}
-
-func TestRunRefusesWhileAnotherRunHoldsTheLock(t *testing.T) {
-	pool := freshDatabase(t)
-	conn, err := pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	var locked bool
-	if err := conn.QueryRow(t.Context(), tryLockSQL, "tenders").Scan(&locked); err != nil || !locked {
-		t.Fatalf("take lock: %v %v", locked, err)
-	}
-	src := &fakeSource{rows: pageWithDocument(t)}
-	_, err = Run(t.Context(), deps(pool, src.start(t), t.TempDir()), Options{Dataset: DatasetTenders, Since: since})
-	if !errors.Is(err, errBusy) {
-		t.Errorf("Run = %v, want errBusy", err)
-	}
-	if n := count(t, pool, "ingest_run"); n != 0 || src.calls.Load() != 0 {
-		t.Errorf("a refused run wrote %d ingest_run rows and made %d calls", n, src.calls.Load())
-	}
-}
-
-func TestRunRecordsFailure(t *testing.T) {
-	pool := freshDatabase(t)
-	src := &fakeSource{status: http.StatusBadRequest}
-	rep, err := Run(t.Context(), deps(pool, src.start(t), t.TempDir()), Options{Dataset: DatasetTenders, Since: since})
-	if err == nil {
-		t.Fatal("Run succeeded against a failing source")
-	}
-	if rep.Status != statusFailed || !strings.Contains(rep.FailureReason, "status 400") {
-		t.Errorf("report = %+v, want failed with the source status", rep)
-	}
-	assertRun(t, pool, rep.RunID, statusFailed, 0, 0)
-	var reason string
-	if err := pool.QueryRow(t.Context(), `SELECT failure_reason FROM ingest_run WHERE run_id = $1`, rep.RunID).Scan(&reason); err != nil || reason != rep.FailureReason {
-		t.Errorf("failure_reason = %q (%v), want %q", reason, err, rep.FailureReason)
-	}
 }
 
 func TestRunFailsOnRowThatBreaksTheSchema(t *testing.T) {

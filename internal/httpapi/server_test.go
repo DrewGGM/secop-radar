@@ -166,7 +166,7 @@ func TestMetricsExposePoolGauges(t *testing.T) {
 	}
 }
 
-func TestNewServerServesOnConfiguredAddress(t *testing.T) {
+func TestNewServerKeepsAddressAndServesHandler(t *testing.T) {
 	srv := NewServer(platform.Config{HTTPAddr: ":18080"}, Deps{DB: downDB(t)})
 	if srv.Addr != ":18080" {
 		t.Fatalf("Addr = %q, want :18080", srv.Addr)
