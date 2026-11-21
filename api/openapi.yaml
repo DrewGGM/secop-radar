@@ -1,0 +1,234 @@
+openapi: 3.1.0
+info:
+  title: secop-radar
+  version: 0.1.0
+  summary: Búsqueda sobre los datos abiertos de SECOP II.
+  description: |
+    Toda respuesta con datos lleva el objeto `source` con la atribución, la
+    licencia y la fecha de la última actualización incorporada. Todo error usa
+    el mismo sobre (`Error`); nunca se responde 200 con un error dentro.
+  license:
+    name: MIT
+    identifier: MIT
+paths:
+  /healthz:
+    get:
+      operationId: getHealthz
+      summary: El proceso está vivo.
+      responses:
+        "200":
+          description: Vivo.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+  /readyz:
+    get:
+      operationId: getReadyz
+      summary: El servicio puede atender peticiones (la base responde).
+      responses:
+        "200":
+          description: Listo.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "503":
+          description: La base no responde.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+  /v1/tenders:
+    get:
+      operationId: searchTenders
+      summary: Busca procesos abiertos por texto libre (FR-6, FR-7).
+      description: |
+        Un proceso está abierto cuando su fecha de cierre es posterior a
+        ahora; uno sin fecha de cierre nunca lo está.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Texto libre; de 1 a 500 caracteres sin contar espacios a los lados.
+          schema:
+            type: string
+            maxLength: 500
+        - name: department
+          in: query
+          description: Departamento de la entidad; no distingue mayúsculas ni tildes.
+          schema:
+            type: string
+        - name: method
+          in: query
+          description: Modalidad de contratación, tal como la publica SECOP II.
+          schema:
+            type: string
+        - name: unspsc
+          in: query
+          description: Código de categoría UNSPSC exacto.
+          schema:
+            type: string
+        - name: value_min
+          in: query
+          description: Valor base mínimo, en pesos.
+          schema:
+            type: number
+        - name: value_max
+          in: query
+          description: Valor base máximo, en pesos.
+          schema:
+            type: number
+        - name: due_before
+          in: query
+          description: Fecha de cierre máxima, RFC 3339.
+          schema:
+            type: string
+            format: date-time
+        - name: variant
+          in: query
+          description: Estrategia de recuperación; vacía elige la de por omisión.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Resultados por página; 20 por omisión.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          description: El `next_cursor` de la página anterior.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Una página de procesos abiertos.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenderSearchResponse"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "500":
+          $ref: "#/components/responses/Internal"
+components:
+  schemas:
+    Status:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+    Source:
+      type: object
+      description: Atribución exigida por la licencia de los datos (FR-4).
+      required: [attribution, license, updated_at]
+      properties:
+        attribution:
+          type: string
+          const: "Fuente: Portal de Datos Abiertos www.datos.gov.co"
+        license:
+          type: string
+          const: CC BY-SA 4.0
+        updated_at:
+          description: Marca de agua de la última ingesta exitosa, o "sin datos" si no hubo ninguna.
+          anyOf:
+            - type: string
+              format: date-time
+            - type: string
+              const: sin datos
+    Tender:
+      type: object
+      required: [id, title, buyer, department, base_price, bids_due_at, method, url, score, ranks]
+      properties:
+        id:
+          type: string
+        title:
+          type: [string, "null"]
+        buyer:
+          description: Nombre de la entidad que publica el proceso.
+          type: [string, "null"]
+        department:
+          type: [string, "null"]
+        base_price:
+          description: Valor base, en pesos.
+          type: [number, "null"]
+        bids_due_at:
+          type: string
+          format: date-time
+        method:
+          description: Modalidad de contratación.
+          type: [string, "null"]
+        url:
+          description: Enlace al registro oficial en SECOP II.
+          type: [string, "null"]
+        score:
+          type: number
+        ranks:
+          description: Rango (desde 1) del texto en cada rama de recuperación que lo encontró.
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 1
+    TenderSearchResponse:
+      type: object
+      required: [results, variant, degraded, next_cursor, source]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/Tender"
+        variant:
+          description: La variante que produjo los resultados.
+          type: string
+        degraded:
+          description: Una rama falló y los resultados vienen de las demás.
+          type: boolean
+        next_cursor:
+          description: Cursor de la página siguiente; nulo en la última.
+          type: [string, "null"]
+        source:
+          $ref: "#/components/schemas/Source"
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - INVALID_ARGUMENT
+                - NOT_FOUND
+                - IDEMPOTENCY_CONFLICT
+                - QUERY_REJECTED
+                - RATE_LIMITED
+                - BUDGET_EXHAUSTED
+                - UPSTREAM_UNAVAILABLE
+                - INTERNAL
+            message:
+              type: string
+            details:
+              type: object
+              properties:
+                field:
+                  description: El parámetro que causó el error.
+                  type: string
+  responses:
+    InvalidArgument:
+      description: Un parámetro falta o no es válido; `details.field` lo nombra.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Internal:
+      description: Error interno, sin detalle; el detalle va al registro con el `request_id`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"

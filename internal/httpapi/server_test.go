@@ -41,7 +41,7 @@ func newTestServer(t *testing.T) testServer {
 	logs := &bytes.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	db := downDB(t)
-	return testServer{handler: newHandler(log, prometheus.NewRegistry(), db), logs: logs, db: db}
+	return testServer{handler: newHandler(log, prometheus.NewRegistry(), handlerDeps{db: db}), logs: logs, db: db}
 }
 
 func (s testServer) get(t *testing.T, path string) *httptest.ResponseRecorder {

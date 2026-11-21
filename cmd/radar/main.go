@@ -22,12 +22,13 @@ import (
 	"secop-radar/internal/platform"
 	"secop-radar/internal/search"
 	"secop-radar/internal/socrata"
+	"secop-radar/web"
 )
 
 const usage = `uso: radar <subcomando> [opciones]
 
 subcomandos:
-  serve     sirve la API HTTP en RADAR_HTTP_ADDR
+  serve     sirve la API HTTP y la interfaz web en RADAR_HTTP_ADDR
   migrate   aplica las migraciones pendientes a RADAR_DATABASE_URL
   ingest    --dataset tenders (--since <fecha> | --from-raw <dir>)
             trae los procesos publicados o actualizados desde <fecha>
@@ -162,7 +163,11 @@ func withDB(cfg platform.Config, f func(ctx context.Context, pool *pgxpool.Pool)
 
 func serve(cfg platform.Config) error {
 	return withDB(cfg, func(ctx context.Context, pool *pgxpool.Pool) error {
-		srv := httpapi.NewServer(cfg, httpapi.Deps{DB: pool})
+		srv := httpapi.NewServer(cfg, httpapi.Deps{
+			DB:     pool,
+			Search: search.NewService(pool, platform.NewClock(cfg.Snapshot)),
+			UI:     web.Dist(),
+		})
 		errc := make(chan error, 1)
 		go func() { errc <- srv.ListenAndServe() }()
 		slog.Info("serving", slog.String("addr", cfg.HTTPAddr), slog.String("deployment", cfg.Deployment))

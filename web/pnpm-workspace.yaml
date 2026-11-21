@@ -1,0 +1,4 @@
+# No dependency may run install scripts: an empty allowlist, and an install
+# that fails instead of silently skipping a package that asks to build.
+onlyBuiltDependencies: []
+strictDepBuilds: true

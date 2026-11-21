@@ -1,8 +1,10 @@
-// Package httpapi is the HTTP adapter: routing, request logging and metrics.
+// Package httpapi is the HTTP adapter: routing, request logging, metrics,
+// the error envelope and the compiled web interface.
 package httpapi
 
 import (
 	"context"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -15,11 +17,25 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"secop-radar/internal/platform"
+	"secop-radar/internal/search"
 )
 
 // Deps carries the services the handlers call. Each task adds its own.
 type Deps struct {
-	DB *pgxpool.Pool
+	DB     *pgxpool.Pool
+	Search *search.Service
+	// UI is the compiled web interface; nil serves a page saying it was not
+	// built.
+	UI fs.FS
+}
+
+// handlerDeps are the handlers' dependencies as interfaces, so tests can
+// replace the search and catalog reads.
+type handlerDeps struct {
+	db      *pgxpool.Pool
+	search  tenderSearcher
+	catalog tenderCatalog
+	ui      fs.FS
 }
 
 // Timeouts bound slow clients so a single connection cannot hold the one
@@ -37,8 +53,13 @@ const readyTimeout = 2 * time.Second
 // NewServer builds the HTTP server; it logs through slog.Default.
 func NewServer(cfg platform.Config, deps Deps) *http.Server {
 	return &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           newHandler(slog.Default(), prometheus.NewRegistry(), deps.DB),
+		Addr: cfg.HTTPAddr,
+		Handler: newHandler(slog.Default(), prometheus.NewRegistry(), handlerDeps{
+			db:      deps.DB,
+			search:  deps.Search,
+			catalog: pgTenderCatalog{pool: deps.DB},
+			ui:      deps.UI,
+		}),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
@@ -46,12 +67,14 @@ func NewServer(cfg platform.Config, deps Deps) *http.Server {
 	}
 }
 
-func newHandler(log *slog.Logger, reg *prometheus.Registry, db *pgxpool.Pool) http.Handler {
+func newHandler(log *slog.Logger, reg *prometheus.Registry, d handlerDeps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", statusOK)
-	mux.HandleFunc("GET /readyz", readiness(db))
+	mux.HandleFunc("GET /readyz", readiness(d.db))
 	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
-	registerPoolMetrics(reg, db)
+	mux.HandleFunc("GET /v1/tenders", searchTenders(d.search, d.catalog))
+	registerUI(mux, d.ui)
+	registerPoolMetrics(reg, d.db)
 	return instrument(mux, log, newMetrics(reg))
 }
 

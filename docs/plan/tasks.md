@@ -34,7 +34,7 @@ Por defecto, ninguna tarea toca `docs/prd.md`, `docs/architecture.md`, `docs/dat
 - [ ] T-003 Cliente SODA y reglas de importación
 - [x] T-004 Ingesta de procesos
 - [x] T-005 Texto indexado y búsqueda léxica
-- [ ] T-006 Endpoint de búsqueda e interfaz
+- [x] T-006 Endpoint de búsqueda e interfaz
 - [ ] T-007 Contenedor, muestra y CI
 - [ ] T-008 Despliegue de la instancia pública
 
