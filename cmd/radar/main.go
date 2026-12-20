@@ -39,7 +39,10 @@ subcomandos:
             archivos crudos; retoma desde la marca de agua de la última
             ejecución y vuelve a leer los contratos sin fecha
   index     indexa el título y la descripción de los procesos para la
-            búsqueda léxica`
+            búsqueda léxica
+  embed     bench (--n <textos> | --compare <textos>)
+            mide textos por segundo del servidor local de embeddings, o la
+            similitud coseno entre el servidor local y Workers AI`
 
 // shutdownGrace leaves in-flight requests time to finish when the platform
 // stops the container.
@@ -59,6 +62,7 @@ var commands = map[string]func(args []string) (action, error){
 	"migrate": noArgs(migrate),
 	"ingest":  parseIngest,
 	"index":   noArgs(index),
+	"embed":   parseEmbed,
 }
 
 // run returns the process exit code: 1 for a runtime or configuration error,

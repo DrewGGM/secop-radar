@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,6 +35,15 @@ type Config struct {
 	Datasets map[string]string
 	// RawDir is where ingestion keeps its transformed pages (lab only).
 	RawDir string
+	// EmbedProvider is "none", "tei" (lab server at TEIURL) or "workersai"
+	// (EmbedModel on Workers AI, with the Cloudflare credentials). The search
+	// service of T-011 chooses its embedder by it.
+	EmbedProvider string
+	TEIURL        string
+	EmbedModel    string
+	// CloudflareAccountID and CloudflareAPIToken reach Workers AI; never logged.
+	CloudflareAccountID string
+	CloudflareAPIToken  string
 }
 
 const (
@@ -46,11 +56,19 @@ const (
 
 	envSocrataBaseURL  = "RADAR_SOCRATA_BASE_URL"
 	envSocrataAppToken = "RADAR_SOCRATA_APP_TOKEN" //nolint:gosec // a variable name, not a credential
+
+	envEmbedProvider = "RADAR_EMBED_PROVIDER"
+	envTEIURL        = "RADAR_TEI_URL"
+	envEmbedModel    = "RADAR_EMBED_MODEL"
+	envCFAccountID   = "RADAR_CF_ACCOUNT_ID"
+	envCFAPIToken    = "RADAR_CF_API_TOKEN" //nolint:gosec // a variable name, not a credential
 )
 
 const (
 	defaultSocrataBaseURL = "https://www.datos.gov.co"
 	defaultRawDir         = "./data/raw"
+	defaultTEIURL         = "http://localhost:8081"
+	defaultEmbedModel     = "@cf/qwen/qwen3-embedding-0.6b"
 )
 
 // datasetVars defaults to the SECOP II datasets of docs/data-sources.md §1, so
@@ -87,6 +105,7 @@ func Load() (Config, error) {
 	collect(err)
 	cfg.RawDir = lookup(envRawDir, defaultRawDir)
 	errs = append(errs, loadSource(&cfg)...)
+	errs = append(errs, loadEmbed(&cfg)...)
 	if len(errs) > 0 {
 		return Config{}, fmt.Errorf("configuración inválida: %w", errors.Join(errs...))
 	}
@@ -109,7 +128,7 @@ func loadSource(cfg *Config) []error {
 		errs = append(errs, err)
 	}
 	cfg.SocrataAppToken = os.Getenv(envSocrataAppToken)
-	if err := validateAppToken(cfg.SocrataAppToken); err != nil {
+	if err := validateToken(envSocrataAppToken, cfg.SocrataAppToken); err != nil {
 		errs = append(errs, err)
 	}
 	cfg.Datasets = make(map[string]string, len(datasetVars))
@@ -121,6 +140,57 @@ func loadSource(cfg *Config) []error {
 		cfg.Datasets[d.key] = id
 	}
 	return errs
+}
+
+func loadEmbed(cfg *Config) []error {
+	cfg.EmbedProvider = lookup(envEmbedProvider, "none")
+	cfg.TEIURL = lookup(envTEIURL, defaultTEIURL)
+	cfg.EmbedModel = lookup(envEmbedModel, defaultEmbedModel)
+	cfg.CloudflareAccountID = os.Getenv(envCFAccountID)
+	cfg.CloudflareAPIToken = os.Getenv(envCFAPIToken)
+	var errs []error
+	for _, err := range []error{validateToken(envCFAPIToken, cfg.CloudflareAPIToken), validateTEIURL(cfg.TEIURL), validateEmbedModel(cfg.EmbedModel), validateEmbedProvider(cfg)} {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+func validateTEIURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || strings.ContainsAny(raw, "?#") {
+		return fmt.Errorf("%s debe ser un origen http(s) sin credenciales (por ejemplo %s)", envTEIURL, defaultTEIURL)
+	}
+	return nil
+}
+
+// workersAIModel is the shape of a Workers AI model name. The name becomes a
+// segment of the request path, so ".." or "?" must not reach it.
+var workersAIModel = regexp.MustCompile(`^@cf/[a-z0-9._-]+/[a-z0-9._-]+$`)
+
+// validateEmbedModel never echoes the value, which a typo could fill with
+// the token.
+func validateEmbedModel(model string) error {
+	if !workersAIModel.MatchString(model) || strings.Contains(model, "..") {
+		return fmt.Errorf("%s debe ser un modelo de Workers AI como %s", envEmbedModel, defaultEmbedModel)
+	}
+	return nil
+}
+
+func validateEmbedProvider(cfg *Config) error {
+	switch cfg.EmbedProvider {
+	case "none", "tei":
+		return nil
+	case "workersai":
+		if cfg.CloudflareAccountID == "" || cfg.CloudflareAPIToken == "" {
+			return fmt.Errorf("%s=workersai exige %s y %s", envEmbedProvider, envCFAccountID, envCFAPIToken)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%s=%q no es válido; valores válidos: none, tei, workersai", envEmbedProvider, cfg.EmbedProvider)
+	}
 }
 
 // validateSocrataBaseURL demands an https origin: the client sends the app
@@ -135,11 +205,11 @@ func validateSocrataBaseURL(raw string) error {
 	return nil
 }
 
-// validateAppToken catches copy-paste damage without ever echoing the token.
-func validateAppToken(token string) error {
+// validateToken catches copy-paste damage without ever echoing the token.
+func validateToken(name, token string) error {
 	for _, r := range token {
 		if r <= ' ' || r > '~' {
-			return fmt.Errorf("%s contiene espacios o caracteres no imprimibles", envSocrataAppToken)
+			return fmt.Errorf("%s contiene espacios o caracteres no imprimibles", name)
 		}
 	}
 	return nil

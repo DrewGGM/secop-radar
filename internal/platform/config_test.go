@@ -30,6 +30,11 @@ func setValidEnv(t *testing.T) {
 	t.Setenv(envSocrataBaseURL, "https://www.datos.gov.co")
 	t.Setenv(envSocrataAppToken, "")
 	t.Setenv(envRawDir, "")
+	t.Setenv(envEmbedProvider, "")
+	t.Setenv(envTEIURL, "")
+	t.Setenv(envEmbedModel, "")
+	t.Setenv(envCFAccountID, "")
+	t.Setenv(envCFAPIToken, "")
 	for _, d := range datasetVars {
 		t.Setenv(d.env, d.fallback)
 	}
@@ -49,6 +54,9 @@ func TestLoadValidEnvironment(t *testing.T) {
 		SocrataBaseURL: "https://www.datos.gov.co",
 		Datasets:       defaultDatasets,
 		RawDir:         "./data/raw",
+		EmbedProvider:  "none",
+		TEIURL:         "http://localhost:8081",
+		EmbedModel:     "@cf/qwen/qwen3-embedding-0.6b",
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("Load = %+v, want %+v", cfg, want)
@@ -183,6 +191,18 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"app token with newline", envSocrataAppToken, "abc\n", []string{envSocrataAppToken}},
 		{"dataset id malformed", "RADAR_DATASET_TENDERS", "p6dx8zbt", []string{"RADAR_DATASET_TENDERS"}},
 		{"dataset id path traversal", "RADAR_DATASET_CONTRACTS", "../jbjy-vk9h", []string{"RADAR_DATASET_CONTRACTS"}},
+		{"embed provider unknown", envEmbedProvider, "openai", []string{envEmbedProvider, "none", "tei", "workersai"}},
+		{"workersai without credentials", envEmbedProvider, "workersai", []string{envCFAccountID, envCFAPIToken}},
+		{"tei url without scheme", envTEIURL, "localhost:8081", []string{envTEIURL}},
+		{"tei url with credentials", envTEIURL, "http://u:p@localhost:8081", []string{envTEIURL}},
+		{"tei url with query", envTEIURL, "http://localhost:8081?x", []string{envTEIURL}},
+		{"tei url with empty query", envTEIURL, "http://localhost:8081?", []string{envTEIURL}},
+		{"tei url with empty fragment", envTEIURL, "http://localhost:8081#", []string{envTEIURL}},
+		{"tei url with path", envTEIURL, "http://localhost:8081/v1", []string{envTEIURL}},
+		{"embed model with traversal", envEmbedModel, "@cf/qwen/../../user/tokens", []string{envEmbedModel}},
+		{"embed model with query", envEmbedModel, "@cf/qwen/qwen3?x", []string{envEmbedModel}},
+		{"embed model with bad escape", envEmbedModel, "@cf/x%zz", []string{envEmbedModel}},
+		{"cloudflare token with space", envCFAPIToken, "abc def", []string{envCFAPIToken}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -228,15 +248,31 @@ func TestLoadNeverEchoesDatabasePassword(t *testing.T) {
 	}
 }
 
+func TestLoadReadsEmbedProvider(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv(envEmbedProvider, "workersai")
+	t.Setenv(envCFAccountID, "acct")
+	t.Setenv(envCFAPIToken, "tok")
+	t.Setenv(envTEIURL, "http://tei:80")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.EmbedProvider != "workersai" || cfg.CloudflareAccountID != "acct" || cfg.CloudflareAPIToken != "tok" || cfg.TEIURL != "http://tei:80" {
+		t.Errorf("Load = %+v", cfg)
+	}
+}
+
 func TestLoadNeverEchoesSourceSecrets(t *testing.T) {
 	setValidEnv(t)
 	t.Setenv(envSocrataBaseURL, "https://user:s3cr3t-pw@www.datos.gov.co")
 	t.Setenv(envSocrataAppToken, "s3cr3t-token with-space")
+	t.Setenv(envCFAPIToken, "s3cr3t-cf with-space")
 	_, err := Load()
 	if err == nil {
 		t.Fatal("Load accepted credentials in the base URL and a damaged token")
 	}
-	for _, secret := range []string{"s3cr3t-pw", "s3cr3t-token"} {
+	for _, secret := range []string{"s3cr3t-pw", "s3cr3t-token", "s3cr3t-cf"} {
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("error leaks %q: %q", secret, err)
 		}

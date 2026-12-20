@@ -64,5 +64,37 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # Lab embedding server (ADR-0003), only with --profile gpu. The 120 image
+  # targets Blackwell GeForce cards (compute capability 12.0); another GPU needs
+  # the image of its architecture from the TEI table, or any server with the
+  # /v1/embeddings API behind RADAR_TEI_URL (Q-10). The model revision is
+  # pinned so every vector of the lab comes from the same weights, and the
+  # client batch limit matches the batch of `radar embed bench`.
+  tei:
+    profiles: ["gpu"]
+    image: ghcr.io/huggingface/text-embeddings-inference:120-1.10@sha256:c5336282ecbe204387cdc9f869caf9484f7949efb10ba17671ee80abc7022f0c
+    command:
+      - --model-id=Qwen/Qwen3-Embedding-0.6B
+      - --revision=97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
+      - --max-client-batch-size=256
+    ports:
+      - "127.0.0.1:8081:80"
+    volumes:
+      - tei-models:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+
 volumes:
   db-data:
+  tei-models:
