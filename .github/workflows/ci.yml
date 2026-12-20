@@ -86,10 +86,35 @@ jobs:
           args=()
           if [[ "$GITHUB_REF" == refs/heads/main ]]; then
             args+=(--breakdown-file-name=main-coverage.cov)
-          elif [[ -f main-coverage.cov ]]; then
-            args+=(--diff-base-breakdown-file-name=main-coverage.cov)
+          else
+            args+=(--breakdown-file-name=branch-coverage.cov)
+            if [[ -f main-coverage.cov ]]; then
+              args+=(--diff-base-breakdown-file-name=main-coverage.cov)
+            fi
           fi
           go tool go-test-coverage --config=.testcoverage.yml "${args[@]}"
+      # go-test-coverage compares only the total against main; the per-package
+      # rule of testing-strategy.md §2 is checked here, from the per-file
+      # breakdowns (lines "path;statements;covered"). A package missing on one
+      # side is new or gone and has nothing to compare.
+      - name: Compare coverage per package with main
+        if: github.ref != 'refs/heads/main' && hashFiles('main-coverage.cov') != ''
+        run: |
+          awk -F';' '
+            { side = (FILENAME == ARGV[1]) ? 1 : 2 }
+            {
+              pkg = $1; sub(/\/[^\/]*$/, "", pkg)
+              total[side, pkg] += $2; covered[side, pkg] += $3; seen[pkg] = 1
+            }
+            END {
+              for (p in seen) {
+                if (total[1, p] == 0 || total[2, p] == 0) continue
+                base = 100 * covered[1, p] / total[1, p]; cur = 100 * covered[2, p] / total[2, p]
+                printf "%s: %.1f%% en main, %.1f%% en la rama\n", p, base, cur
+                if (cur < base - 2) { failed = 1; printf "::error::%s cayó %.1f puntos frente a main\n", p, base - cur }
+              }
+              exit failed
+            }' main-coverage.cov branch-coverage.cov
       - name: Keep the coverage breakdown of main
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

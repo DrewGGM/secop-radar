@@ -24,6 +24,7 @@ override:
     threshold: 80
 
 # CI keeps the breakdown of the last main build and fails a branch whose total
-# coverage is more than 2 points below it.
+# coverage is more than 2 points below it; a step of ci.yml applies the same
+# 2 points to each package (testing-strategy.md §2).
 diff:
   threshold: -2
