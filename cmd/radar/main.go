@@ -34,6 +34,10 @@ subcomandos:
             trae los procesos publicados o actualizados desde <fecha>
             (AAAA-MM-DD o RFC 3339), o reconstruye las tablas desde los
             archivos crudos de <dir> sin llamar a la API
+  ingest    --dataset contracts --texts-only
+            indexa el objeto y la descripción de los contratos, sin
+            archivos crudos; retoma desde la marca de agua de la última
+            ejecución y vuelve a leer los contratos sin fecha
   index     indexa el título y la descripción de los procesos para la
             búsqueda léxica`
 
@@ -97,14 +101,18 @@ func parseIngest(args []string) (action, error) {
 	dataset := fs.String("dataset", "", "conjunto que se ingiere")
 	since := fs.String("since", "", "fecha mínima de última publicación")
 	fromRaw := fs.String("from-raw", "", "directorio de archivos crudos")
+	textsOnly := fs.Bool("texts-only", false, "solo los textos de los contratos")
 	if err := fs.Parse(args); err != nil {
 		return nil, fmt.Errorf("ingest: %w", err)
 	}
 	if fs.NArg() > 0 {
 		return nil, fmt.Errorf("ingest: argumentos inesperados: %v", fs.Args())
 	}
+	if *textsOnly {
+		return textsOnlyAction(*dataset, *since, *fromRaw)
+	}
 	if ingest.Dataset(*dataset) != ingest.DatasetTenders {
-		return nil, fmt.Errorf("ingest: --dataset=%q no es válido; por ahora solo tenders", *dataset)
+		return nil, fmt.Errorf("ingest: --dataset=%q no es válido; tenders, o contracts con --texts-only", *dataset)
 	}
 	o := ingest.Options{Dataset: ingest.DatasetTenders, FromRaw: *fromRaw}
 	switch {
@@ -118,6 +126,13 @@ func parseIngest(args []string) (action, error) {
 		o.Since = t
 	}
 	return func(cfg platform.Config) error { return runIngest(cfg, o) }, nil
+}
+
+func textsOnlyAction(dataset, since, fromRaw string) (action, error) {
+	if ingest.Dataset(dataset) != ingest.DatasetContracts || since != "" || fromRaw != "" {
+		return nil, errors.New("ingest: --texts-only va solo con --dataset contracts, sin --since ni --from-raw")
+	}
+	return runContractTexts, nil
 }
 
 // parseSince accepts a calendar date, read as UTC midnight, or an RFC 3339
@@ -211,6 +226,31 @@ func runIngest(cfg platform.Config, o ingest.Options) error {
 		slog.Info("ingest finished", slog.String("run_id", rep.RunID.String()), slog.String("dataset", string(o.Dataset)),
 			slog.Int("rows_seen", rep.RowsSeen), slog.Int("rows_changed", rep.RowsChanged))
 		return nil
+	})
+}
+
+func runContractTexts(cfg platform.Config) error {
+	if cfg.Snapshot != nil {
+		return errSnapshotIngest
+	}
+	return withDB(cfg, func(ctx context.Context, pool *pgxpool.Pool) error {
+		rep, err := ingest.RunContractTexts(ctx, ingest.Deps{
+			Socrata: socrata.New(socrata.Options{BaseURL: cfg.SocrataBaseURL, AppToken: cfg.SocrataAppToken}),
+			Catalog: catalog.NewStore(pool),
+			Config:  cfg,
+		}, platform.NewClock(cfg.Snapshot))
+		if rep.Status == "" {
+			return err
+		}
+		// A failed run is reported too: its throughput and page sizes are
+		// measurements (A-5, A-6) and its watermark is kept.
+		slog.Info("ingest contract texts", slog.String("run_id", rep.RunID.String()), slog.String("status", rep.Status),
+			slog.Any("since", rep.Since), slog.Any("watermark", rep.Watermark),
+			slog.Int("rows_seen", rep.RowsSeen), slog.Int("links_written", rep.LinksWritten),
+			slog.Int("pages", rep.Pages), slog.Int("full_pages", rep.FullPages), slog.Int("max_page_rows", rep.MaxPageRows),
+			slog.Float64("elapsed_s", rep.Elapsed.Seconds()), slog.Float64("rows_per_s", rep.RowsPerSecond()),
+			slog.Int("object_empty", rep.ObjectEmpty), slog.Any("object_chars", rep.ObjectChars), slog.Any("object_words", rep.ObjectWords))
+		return err
 	})
 }
 
