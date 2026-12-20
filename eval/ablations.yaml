@@ -1,0 +1,27 @@
+# Ablation table of docs/evaluation-plan.md §4: one row per retrieval variant
+# (AD-1). The task that adds a variant adds its row; TestEveryVariantHasAblationRow
+# (T-018) checks every search.Variant has one.
+rows:
+  - id: A1
+    variant: fts
+    datasets: [match]
+    where: [lab, demo]
+  - id: A3
+    variant: dense
+    datasets: [match, recall]
+    where: [lab, demo]
+  # The exact reference of SM-2, computed by radar_eval.exact_knn from the
+  # vector dump: recall 1 by definition, not served.
+  - id: A3a
+    variant: dense_exact
+    datasets: [recall]
+    where: [lab]
+  - id: A3b
+    variant: dense_bin_only
+    datasets: [recall]
+    where: [lab]
+  # Needs the HNSW index on emb_half, created only in the measurement database (Q-35).
+  - id: A3c
+    variant: dense_half_hnsw
+    datasets: [recall]
+    where: [lab]

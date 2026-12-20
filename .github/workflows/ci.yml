@@ -1,7 +1,7 @@
 # CI gates of docs/quality-baseline.md §3. A failed job blocks the merge.
 # Actions are pinned by commit SHA (scripts/check-pinned-actions.sh) and
 # Dependabot proposes their updates. A command for a component that does not
-# exist yet (eval/, the web unit tests) joins with the task that creates it.
+# exist yet (the web unit tests) joins with the task that creates it.
 name: CI
 
 on:
@@ -45,6 +45,13 @@ jobs:
       - run: pnpm --dir web install --frozen-lockfile
       - run: pnpm --dir web lint
       - run: pnpm --dir web typecheck
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.11.19
+          python-version: "3.14"
+      - run: uv run --project eval --locked ruff check eval
+      - run: uv run --project eval --locked ruff format --check eval
+      - run: uv run --project eval --locked mypy --config-file eval/pyproject.toml eval/radar_eval
 
   unit:
     if: github.event_name != 'schedule'
@@ -58,6 +65,12 @@ jobs:
           go-version-file: go.mod
       - run: go test -race -count=1 ./...
       - run: go test ./internal/archtest/...
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.11.19
+          python-version: "3.14"
+      - run: uv run --project eval --locked pytest eval/tests -q
+      - run: uv run --project eval --locked python -m radar_eval.datasets check recall
 
   # Coverage is measured here rather than in unit: catalog is covered only by
   # tests against PostgreSQL, and the SQL halves of ingest and search too

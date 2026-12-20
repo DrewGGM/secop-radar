@@ -25,7 +25,7 @@ El corpus de contratos tiene 5,72 M de filas **[V]**. Con el vector completo en 
    - Total: 128 + 512 = 640 bytes. El vector completo no se guarda en la base.
 3. **Búsqueda en dos etapas:** 400 candidatos por Hamming sobre `emb_bin`, reordenados por coseno sobre `emb_half`, se devuelven 100 a la fusión (architecture.md §8).
 4. **Procesos abiertos y perfiles:** búsqueda exacta por coseno sobre `emb_half` de los procesos abiertos (miles), sin índice aproximado.
-5. **Verdad de referencia para SM-2:** el subcomando `radar embed --dump-full <ruta>` escribe, solo en el laboratorio, los vectores completos en media precisión a un archivo local que no se versiona ni se publica; el arnés calcula con él los vecinos exactos y lo borra al terminar.
+5. **Verdad de referencia para SM-2:** el subcomando `radar embed --dump-full <ruta>` escribe, solo en el laboratorio, los vectores completos en media precisión a un archivo local que no se versiona ni se publica; el arnés calcula con él los vecinos exactos, y el archivo se borra cuando ya no hace falta para medir.
 
 ## Consecuencias
 ### Positivas
@@ -59,3 +59,4 @@ El corpus de contratos tiene 5,72 M de filas **[V]**. Con el vector completo en 
 - `embed.Binarize(v []float32) []byte` y `embed.Truncate(v []float32, dims int) []float32` son funciones puras con pruebas de propiedad (longitud, norma 1, idempotencia de truncar dos veces).
 - La columna `model` de `indexed_text` guarda el identificador del modelo; mezclar modelos en una búsqueda es un error que `search` rechaza.
 - Prueba de aptitud: `uv run --project eval python -m radar_eval.recall --dataset recall --split dev --min 0.95`.
+- Dependencia del arnés de evaluación: numpy 2.5.5 (BSD-3-Clause), para los vecinos exactos de `radar_eval.exact_knn` y el remuestreo de `radar_eval.recall`. Costo de salida bajo: solo esos dos módulos la usan.
