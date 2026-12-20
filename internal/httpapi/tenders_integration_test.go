@@ -136,6 +136,21 @@ func TestCatalogUpdatedAtIsTheLastSuccessfulWatermark(t *testing.T) {
 	}
 }
 
+func TestContractsUpdatedAtReadsOnlyContractTextRuns(t *testing.T) {
+	pool := freshDatabase(t)
+	c := pgContractCatalog{pool: pool}
+	run := `INSERT INTO ingest_run (run_id, dataset, started_at, finished_at, status, watermark) VALUES ($1, $2, $3, $3, $4, $5)`
+	exec(t, pool, run, uuid.New(), "tenders", now.Add(-time.Hour), "succeeded", now)
+	if got, err := c.ContractsUpdatedAt(t.Context()); err != nil || got != nil {
+		t.Fatalf("without texts runs: ContractsUpdatedAt = %v, %v; want nil", got, err)
+	}
+	loaded := now.AddDate(0, 0, -3)
+	exec(t, pool, run, uuid.New(), "contract_texts", now.Add(-6*time.Hour), "succeeded", loaded)
+	if got, err := c.ContractsUpdatedAt(t.Context()); err != nil || got == nil || !got.Equal(loaded) {
+		t.Fatalf("ContractsUpdatedAt = %v, %v; want %v", got, err, loaded)
+	}
+}
+
 func TestSearchTendersAgainstTheDatabase(t *testing.T) {
 	pool := freshDatabase(t)
 	seedCatalog(t, pool)
@@ -148,7 +163,7 @@ func TestSearchTendersAgainstTheDatabase(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
 	h := newHandler(log, prometheus.NewRegistry(), handlerDeps{
 		db:      pool,
-		search:  search.NewService(pool, platform.NewClock(&now)),
+		search:  search.NewService(pool, nil, platform.NewClock(&now)),
 		catalog: pgTenderCatalog{pool: pool},
 	})
 	s := apiServer{handler: h}

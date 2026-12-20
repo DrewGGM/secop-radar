@@ -32,10 +32,13 @@ type Deps struct {
 // handlerDeps are the handlers' dependencies as interfaces, so tests can
 // replace the search and catalog reads.
 type handlerDeps struct {
-	db      *pgxpool.Pool
-	search  tenderSearcher
-	catalog tenderCatalog
-	ui      fs.FS
+	db        *pgxpool.Pool
+	search    searchService
+	catalog   tenderCatalog
+	contracts contractCatalog
+	// lab exposes the laboratory-only search variants (RADAR_DEPLOYMENT=lab).
+	lab bool
+	ui  fs.FS
 }
 
 // Timeouts bound slow clients so a single connection cannot hold the one
@@ -55,10 +58,12 @@ func NewServer(cfg platform.Config, deps Deps) *http.Server {
 	return &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: newHandler(slog.Default(), prometheus.NewRegistry(), handlerDeps{
-			db:      deps.DB,
-			search:  deps.Search,
-			catalog: pgTenderCatalog{pool: deps.DB},
-			ui:      deps.UI,
+			db:        deps.DB,
+			search:    deps.Search,
+			catalog:   pgTenderCatalog{pool: deps.DB},
+			contracts: pgContractCatalog{pool: deps.DB},
+			lab:       cfg.Deployment == "lab",
+			ui:        deps.UI,
 		}),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
@@ -73,6 +78,7 @@ func newHandler(log *slog.Logger, reg *prometheus.Registry, d handlerDeps) http.
 	mux.HandleFunc("GET /readyz", readiness(d.db))
 	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	mux.HandleFunc("GET /v1/tenders", searchTenders(d.search, d.catalog))
+	mux.HandleFunc("GET /v1/contracts", searchContracts(d.search, d.contracts, d.lab))
 	registerUI(mux, d.ui)
 	registerPoolMetrics(reg, d.db)
 	return instrument(mux, log, newMetrics(reg))

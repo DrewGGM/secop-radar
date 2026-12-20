@@ -40,6 +40,10 @@ subcomandos:
             ejecución y vuelve a leer los contratos sin fecha
   index     indexa el título y la descripción de los procesos para la
             búsqueda léxica
+  embed     --provider (tei | workersai) [--batch <textos>] [--dump-full <ruta>]
+            vectoriza los textos indexados que aún no tienen vector; se
+            puede interrumpir y retomar. --dump-full añade los vectores
+            completos a un archivo fuera del repositorio
   embed     bench (--n <textos> | --compare <textos>)
             mide textos por segundo del servidor local de embeddings, o la
             similitud coseno entre el servidor local y Workers AI`
@@ -181,10 +185,14 @@ func withDB(cfg platform.Config, f func(ctx context.Context, pool *pgxpool.Pool)
 }
 
 func serve(cfg platform.Config) error {
+	emb, err := newEmbedder(cfg, cfg.EmbedProvider)
+	if err != nil {
+		return err
+	}
 	return withDB(cfg, func(ctx context.Context, pool *pgxpool.Pool) error {
 		srv := httpapi.NewServer(cfg, httpapi.Deps{
 			DB:     pool,
-			Search: search.NewService(pool, platform.NewClock(cfg.Snapshot)),
+			Search: search.NewService(pool, emb, platform.NewClock(cfg.Snapshot)),
 			UI:     web.Dist(),
 		})
 		errc := make(chan error, 1)

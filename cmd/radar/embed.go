@@ -8,27 +8,100 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"os"
+	"path/filepath"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"secop-radar/internal/embed"
 	"secop-radar/internal/platform"
+	"secop-radar/internal/search"
 )
 
-// benchBatch is the batch the bench sends; compose starts TEI with a client
-// batch limit of 256 to match it.
+// benchBatch is the batch the bench sends, and the default of `radar embed`;
+// compose starts TEI with a client batch limit of 256 to match it.
 const benchBatch = 256
 
 func parseEmbed(args []string) (action, error) {
-	if len(args) == 0 || args[0] != "bench" {
-		return nil, errors.New("embed: falta el subcomando; por ahora solo bench")
+	if len(args) > 0 && args[0] == "bench" {
+		return parseBench(args[1:])
 	}
+	fs := flag.NewFlagSet("embed", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	provider := fs.String("provider", "", "proveedor de embeddings: tei o workersai")
+	batch := fs.Int("batch", benchBatch, "textos por llamada al proveedor")
+	dumpFull := fs.String("dump-full", "", "archivo, fuera del repositorio, al que se añaden los vectores completos")
+	if err := fs.Parse(args); err != nil {
+		return nil, fmt.Errorf("embed: %w", err)
+	}
+	switch {
+	case fs.NArg() > 0:
+		return nil, fmt.Errorf("embed: argumentos inesperados: %v", fs.Args())
+	case *provider != "tei" && *provider != "workersai":
+		return nil, errors.New("embed: --provider debe ser tei o workersai")
+	case *batch <= 0:
+		return nil, errors.New("embed: --batch debe ser mayor que cero")
+	}
+	if *dumpFull != "" {
+		if err := outsideRepository(*dumpFull); err != nil {
+			return nil, err
+		}
+	}
+	return func(cfg platform.Config) error { return embedMissing(cfg, *provider, *batch, *dumpFull) }, nil
+}
+
+// newEmbedder builds the adapter of provider; "none" gives nil, which leaves
+// the dense variants unavailable.
+func newEmbedder(cfg platform.Config, provider string) (embed.Embedder, error) {
+	switch provider {
+	case "tei":
+		return embed.NewTEI(cfg.TEIURL, nil), nil
+	case "workersai":
+		if cfg.CloudflareAccountID == "" || cfg.CloudflareAPIToken == "" {
+			return nil, errors.New("workersai: faltan RADAR_CF_ACCOUNT_ID y RADAR_CF_API_TOKEN")
+		}
+		return embed.NewWorkersAI(cfg.CloudflareAccountID, cfg.CloudflareAPIToken, cfg.EmbedModel, nil), nil
+	default:
+		return nil, nil
+	}
+}
+
+func embedMissing(cfg platform.Config, provider string, batch int, dumpFull string) error {
+	emb, err := newEmbedder(cfg, provider)
+	if err != nil {
+		return err
+	}
+	return withDB(cfg, func(ctx context.Context, pool *pgxpool.Pool) error {
+		n, err := search.NewIndexer(pool).EmbedMissing(ctx, emb, batch, dumpFull)
+		slog.Info("embed finished", slog.String("provider", provider), slog.Int("texts", n))
+		return err
+	})
+}
+
+// outsideRepository refuses a dump path inside a git working tree: the full
+// vectors are a lab artifact that is never versioned (ADR-0003).
+func outsideRepository(path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("embed: --dump-full: %w", err)
+	}
+	for dir := filepath.Dir(abs); ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return fmt.Errorf("embed: --dump-full apunta dentro del repositorio %s; elija una ruta fuera de él", dir)
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			return nil
+		}
+	}
+}
+
+func parseBench(args []string) (action, error) {
 	fs := flag.NewFlagSet("embed bench", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	n := fs.Int("n", 0, "textos que se vectorizan con TEI para medir el ritmo")
 	compare := fs.Int("compare", 0, "textos que se vectorizan con TEI y con Workers AI para compararlos")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return nil, fmt.Errorf("embed bench: %w", err)
 	}
 	switch {

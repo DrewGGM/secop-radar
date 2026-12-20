@@ -67,15 +67,15 @@ func assertConforms(t *testing.T, req *http.Request, rec *httptest.ResponseRecor
 // TestOpenAPIConformance sends one request per documented response of every
 // operation and validates what comes back, except the 200 of /readyz, which
 // needs a database and is checked by TestReadyzWithTheDatabaseUp. The
-// handlers' own tests validate every other response they record through the
-// same check.
+// responses of /v1/contracts are sent by contracts_test.go, and the handlers'
+// own tests validate every other response they record through the same check.
 func TestOpenAPIConformance(t *testing.T) {
 	updated := watermark
 	cases := []struct {
 		name    string
 		path    string
 		catalog *fakeCatalog
-		search  tenderSearcher
+		search  searchService
 		want    int
 	}{
 		{"healthz", "/healthz", nil, nil, http.StatusOK},

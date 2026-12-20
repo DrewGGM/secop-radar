@@ -211,7 +211,7 @@ Por defecto, ninguna tarea toca `docs/prd.md`, `docs/architecture.md`, `docs/dat
 
 - [x] T-009 Sonda de la API y textos de contratos
 - [ ] T-010 Adaptadores de embeddings
-- [ ] T-011 Vectores cuantizados y búsqueda semántica
+- [x] T-011 Vectores cuantizados y búsqueda semántica
 - [ ] T-012 Arnés y recall sobre 100.000 textos
 
 ---

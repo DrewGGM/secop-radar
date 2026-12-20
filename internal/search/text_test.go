@@ -3,12 +3,14 @@ package search
 import (
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/quick"
 	"time"
 	"unicode/utf8"
 
+	"secop-radar/internal/embed"
 	"secop-radar/internal/platform"
 )
 
@@ -97,29 +99,47 @@ func TestTenderText(t *testing.T) {
 }
 
 func TestParseVariant(t *testing.T) {
-	for in, want := range map[string]Variant{"": VariantFTS, "fts": VariantFTS} {
-		got, err := ParseVariant(in)
+	contracts := Variants(CorpusContracts, false)
+	for in, want := range map[string]Variant{"": VariantFTS, "fts": VariantFTS, "dense": VariantDense} {
+		got, err := ParseVariant(in, contracts)
 		if err != nil || got != want {
 			t.Errorf("ParseVariant(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"xyz", "FTS", " fts", "bm25"} {
-		_, err := ParseVariant(in)
+	for _, in := range []string{"xyz", "FTS", " fts", "bm25", "dense_bin_only"} {
+		_, err := ParseVariant(in, contracts)
 		if !errors.Is(err, ErrInvalidVariant) {
 			t.Errorf("ParseVariant(%q) err = %v, want ErrInvalidVariant", in, err)
 			continue
 		}
-		if !strings.Contains(err.Error(), "variantes válidas: fts") {
+		if !strings.Contains(err.Error(), "variantes válidas: fts, dense") {
 			t.Errorf("ParseVariant(%q) err = %q does not list the valid variants", in, err)
 		}
 	}
-	if _, err := ParseVariant("<script>"); err == nil || strings.Contains(err.Error(), "script") {
+	if _, err := ParseVariant("<script>", contracts); err == nil || strings.Contains(err.Error(), "script") {
 		t.Errorf("ParseVariant err = %v; want an error that does not repeat the value received", err)
 	}
 }
 
+func TestVariantsByCorpusAndDeployment(t *testing.T) {
+	cases := []struct {
+		corpus Corpus
+		lab    bool
+		want   []Variant
+	}{
+		{CorpusTenders, true, []Variant{VariantFTS}},
+		{CorpusContracts, false, []Variant{VariantFTS, VariantDense}},
+		{CorpusContracts, true, []Variant{VariantFTS, VariantDense, VariantDenseBinOnly, VariantDenseHalfHNSW}},
+	}
+	for _, c := range cases {
+		if got := Variants(c.corpus, c.lab); !slices.Equal(got, c.want) {
+			t.Errorf("Variants(%q, %v) = %v, want %v", c.corpus, c.lab, got, c.want)
+		}
+	}
+}
+
 func TestCursorRoundTrip(t *testing.T) {
-	for _, offset := range []int{1, 20, 12345} {
+	for _, offset := range []int{1, 20, maxOffset} {
 		got, err := decodeCursor(encodeCursor(offset))
 		if err != nil || got != offset {
 			t.Errorf("decodeCursor(encodeCursor(%d)) = %d, %v", offset, got, err)
@@ -130,8 +150,19 @@ func TestCursorRoundTrip(t *testing.T) {
 	}
 }
 
+// The last page a cursor reaches carries no cursor, rather than one the next
+// request would refuse.
+func TestNextCursorStopsAtMaxOffset(t *testing.T) {
+	if got, err := decodeCursor(nextCursor(maxOffset)); err != nil || got != maxOffset {
+		t.Errorf("cursor of offset %d decodes to %d, %v", maxOffset, got, err)
+	}
+	if got := nextCursor(maxOffset + 1); got != "" {
+		t.Errorf("nextCursor(%d) = %q, want none", maxOffset+1, got)
+	}
+}
+
 func TestDecodeCursorRejectsForeignCursors(t *testing.T) {
-	for _, c := range []string{"!!", encodeCursor(0), "LTE", "YWJj", "'; DROP TABLE tender; --"} {
+	for _, c := range []string{"!!", encodeCursor(0), encodeCursor(maxOffset + 1), "LTE", "YWJj", "'; DROP TABLE tender; --"} {
 		if _, err := decodeCursor(c); !errors.Is(err, ErrInvalidCursor) {
 			t.Errorf("decodeCursor(%q) err = %v, want ErrInvalidCursor", c, err)
 		}
@@ -149,7 +180,7 @@ func TestClampLimit(t *testing.T) {
 // The service validates a request before it touches the database, so a nil
 // pool is enough to check the rejections.
 func TestSearchRejectsInvalidRequests(t *testing.T) {
-	s := NewService(nil, platform.NewClock(nil))
+	s := NewService(nil, nil, platform.NewClock(nil))
 	cases := []struct {
 		name string
 		req  Request
@@ -157,16 +188,16 @@ func TestSearchRejectsInvalidRequests(t *testing.T) {
 	}{
 		{"unknown variant", Request{Corpus: CorpusTenders, Query: "papel", Variant: "xyz"}, ErrInvalidVariant},
 		{"foreign cursor", Request{Corpus: CorpusTenders, Query: "papel", Cursor: "!!"}, ErrInvalidCursor},
+		{"dense over tenders", Request{Corpus: CorpusTenders, Query: "papel", Variant: VariantDense}, ErrInvalidVariant},
+		{"dense without a provider", Request{Corpus: CorpusContracts, Query: "papel", Variant: VariantDense}, embed.ErrUnavailable},
 	}
 	for _, c := range cases {
 		if _, err := s.Search(t.Context(), c.req); !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
 		}
 	}
-	for _, corpus := range []Corpus{CorpusContracts, ""} {
-		if _, err := s.Search(t.Context(), Request{Corpus: corpus, Query: "papel"}); err == nil {
-			t.Errorf("corpus %q: Search accepted a corpus it does not serve", corpus)
-		}
+	if _, err := s.Search(t.Context(), Request{Query: "papel"}); err == nil {
+		t.Error("Search accepted a request without a corpus")
 	}
 }
 

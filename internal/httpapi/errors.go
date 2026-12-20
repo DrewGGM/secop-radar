@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"secop-radar/internal/embed"
 	"secop-radar/internal/search"
 )
 
@@ -23,6 +24,10 @@ const (
 // internalMessage is all a client learns about a failure on our side; the
 // cause goes to the log under the request id (TH-08).
 const internalMessage = "Error interno. Si persiste, informe el identificador de la petición (X-Request-Id)."
+
+// denseUnavailableMessage answers a dense search when the embedding provider
+// is missing or failed.
+const denseUnavailableMessage = "La búsqueda semántica no está disponible en este momento; la búsqueda léxica (variant=fts) sigue funcionando."
 
 // timeoutMessage answers a request that ran out of its time budget.
 const timeoutMessage = "La búsqueda tardó demasiado. Intente de nuevo en unos segundos o acote la consulta."
@@ -89,6 +94,8 @@ func translate(err error) (int, errorPayload) {
 		return http.StatusBadRequest, invalid("variant", err.Error())
 	case errors.Is(err, search.ErrInvalidCursor):
 		return http.StatusBadRequest, invalid("cursor", "El cursor no es válido; repita la búsqueda desde la primera página.")
+	case errors.Is(err, embed.ErrUnavailable):
+		return http.StatusServiceUnavailable, errorPayload{Code: codeUpstreamUnavailable, Message: denseUnavailableMessage}
 	case errors.Is(err, context.DeadlineExceeded):
 		return http.StatusServiceUnavailable, errorPayload{Code: codeUpstreamUnavailable, Message: timeoutMessage}
 	default:

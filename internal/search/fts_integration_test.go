@@ -214,7 +214,7 @@ func TestSyncUnlinksTendersThatLostTheirText(t *testing.T) {
 	if n, err := NewIndexer(pool).Sync(t.Context()); err != nil || n != 1 {
 		t.Errorf("Sync after emptying P1 = %d, %v; want 1 removed link, nil", n, err)
 	}
-	resp := search(t, NewService(pool, platform.NewClock(&now)), Request{Query: "papelería"})
+	resp := search(t, NewService(pool, nil, platform.NewClock(&now)), Request{Query: "papelería"})
 	if got := docIDs(resp.Hits); !slices.Equal(got, []string{"P2"}) {
 		t.Errorf("hits %v, want [P2]: P1 no longer says papelería", got)
 	}
@@ -253,7 +253,7 @@ var departments = map[string]string{"ANT": "Antioquia", "CUN": "Cundinamarca"}
 func TestSearchReturnsOnlyOpenTendersOfTheDepartment(t *testing.T) {
 	pool := freshDatabase(t)
 	seed(t, pool, departments, papeleria)
-	s := NewService(pool, platform.NewClock(&now))
+	s := NewService(pool, nil, platform.NewClock(&now))
 
 	for _, department := range []string{"Antioquia", "ANTIOQUÍA"} {
 		resp := search(t, s, Request{Query: "suministro de papelería", Filters: Filters{Department: department}})
@@ -287,7 +287,7 @@ func TestSearchComputesOpenAsOfTheSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
-		s := NewService(pool, platform.NewClock(cfg.Snapshot))
+		s := NewService(pool, nil, platform.NewClock(cfg.Snapshot))
 		resp := search(t, s, Request{Query: "papelería", Filters: Filters{Department: "Antioquia"}})
 		if got := docIDs(resp.Hits); !slices.Equal(got, want) {
 			t.Errorf("RADAR_SNAPSHOT=%s: hits %v, want %v", snapshot, got, want)
@@ -303,7 +303,7 @@ func TestSearchFilters(t *testing.T) {
 		{ID: "F1", Buyer: "ANT", Title: "Compra de papel", Method: "Mínima cuantía", UNSPSC: "V1.14111500", Price: 5e6, Due: days(3)},
 		{ID: "F2", Buyer: "ANT", Title: "Compra de papel", Method: "Licitación pública", UNSPSC: "V1.44121600", Price: 9e8, Due: days(30)},
 	})
-	s := NewService(pool, platform.NewClock(&now))
+	s := NewService(pool, nil, platform.NewClock(&now))
 	cases := map[string]struct {
 		f    Filters
 		want []string
@@ -333,7 +333,7 @@ func TestSearchGroupsTendersThatShareText(t *testing.T) {
 		{ID: "G3", Buyer: "ANT", Title: "Suministro de papelería, tóner y cartuchos de tinta", Due: days(5)},
 		{ID: "G4", Buyer: "CUN", Title: "SUMINISTRO DE PAPELERÍA", Due: days(5)},
 	})
-	resp := search(t, NewService(pool, platform.NewClock(&now)), Request{Query: "papelería"})
+	resp := search(t, NewService(pool, nil, platform.NewClock(&now)), Request{Query: "papelería"})
 	if len(resp.Hits) != 4 {
 		t.Fatalf("hits = %+v, want 4", resp.Hits)
 	}
@@ -366,7 +366,7 @@ func TestSearchPagesWithCursor(t *testing.T) {
 		tenders[i] = seedTender{ID: "C" + string(rune('1'+i)), Buyer: "ANT", Title: "Compra de papel", Due: days(5)}
 	}
 	seed(t, pool, departments, tenders)
-	s := NewService(pool, platform.NewClock(&now))
+	s := NewService(pool, nil, platform.NewClock(&now))
 
 	var seen []string
 	cursor := ""
@@ -392,7 +392,7 @@ func TestInjectionPayloadsAreLiterals(t *testing.T) {
 		{ID: "I1", Buyer: "ANT", Title: "Compra de papel " + payload, Due: days(5)},
 		{ID: "I2", Buyer: "ANT", Title: "Compra de papel", Due: days(5)},
 	})
-	s := NewService(pool, platform.NewClock(&now))
+	s := NewService(pool, nil, platform.NewClock(&now))
 
 	requests := []Request{
 		{Query: payload},

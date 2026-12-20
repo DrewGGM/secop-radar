@@ -90,7 +90,7 @@ paths:
             format: date-time
         - name: variant
           in: query
-          description: Estrategia de recuperación; vacía elige la de por omisión.
+          description: Estrategia de recuperación; vacía elige la de por omisión, `fts`, que es la única de los procesos.
           schema:
             type: string
         - name: limit
@@ -102,7 +102,7 @@ paths:
             maximum: 100
         - name: cursor
           in: query
-          description: El `next_cursor` de la página anterior.
+          description: El `next_cursor` de la página anterior. Las páginas llegan hasta los primeros 1.000 resultados; la que los alcanza trae `next_cursor` nulo.
           schema:
             type: string
             maxLength: 32
@@ -113,6 +113,56 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TenderSearchResponse"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/UpstreamUnavailable"
+  /v1/contracts:
+    get:
+      operationId: searchContracts
+      summary: Busca contratos por el texto de su objeto y descripción (FR-8).
+      description: |
+        Los contratos que comparten un texto salen juntos, con el mismo
+        `text_id`, puntaje y rangos. Las variantes `dense` vectorizan la
+        consulta con el proveedor de embeddings; sin él responden 503 y `fts`
+        sigue disponible.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Texto libre de hasta 500 caracteres, espacios incluidos; no puede quedar vacío al quitar los espacios de los lados.
+          schema:
+            type: string
+            maxLength: 500
+        - name: variant
+          in: query
+          description: |
+            Estrategia de recuperación: `fts` (por omisión) o `dense`. El
+            laboratorio acepta además `dense_bin_only` y `dense_half_hnsw`.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Resultados por página; 20 por omisión.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          description: El `next_cursor` de la página anterior. Las páginas llegan hasta los primeros 1.000 resultados; la que los alcanza trae `next_cursor` nulo.
+          schema:
+            type: string
+            maxLength: 32
+      responses:
+        "200":
+          description: Una página de contratos.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractSearchResponse"
         "400":
           $ref: "#/components/responses/InvalidArgument"
         "500":
@@ -198,6 +248,44 @@ components:
           type: [string, "null"]
         source:
           $ref: "#/components/schemas/Source"
+    Contract:
+      type: object
+      required: [id, text_id, score, ranks]
+      properties:
+        id:
+          description: Identificador del contrato en SECOP II (`id_contrato`).
+          type: string
+        text_id:
+          description: SHA-256 en hexadecimal del texto normalizado por el que se encontró.
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        score:
+          type: number
+        ranks:
+          description: Rango (desde 1) del texto en cada rama de recuperación que lo encontró.
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 1
+    ContractSearchResponse:
+      type: object
+      required: [results, variant, degraded, next_cursor, source]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/Contract"
+        variant:
+          description: La variante que produjo los resultados.
+          type: string
+        degraded:
+          description: Una rama falló y los resultados vienen de las demás.
+          type: boolean
+        next_cursor:
+          description: Cursor de la página siguiente; nulo en la última.
+          type: [string, "null"]
+        source:
+          $ref: "#/components/schemas/Source"
     Error:
       type: object
       required: [error]
@@ -239,7 +327,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     UpstreamUnavailable:
-      description: La base no respondió dentro del plazo de la petición (`UPSTREAM_UNAVAILABLE`).
+      description: La base no respondió dentro del plazo de la petición, o el proveedor de embeddings que necesita una variante `dense` falta o falló (`UPSTREAM_UNAVAILABLE`).
       content:
         application/json:
           schema:

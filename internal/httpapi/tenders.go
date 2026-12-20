@@ -17,8 +17,8 @@ import (
 	"secop-radar/internal/search"
 )
 
-// tenderSearcher is what GET /v1/tenders needs from search.Service.
-type tenderSearcher interface {
+// searchService is what the search routes need from search.Service.
+type searchService interface {
 	Search(ctx context.Context, r search.Request) (search.Response, error)
 }
 
@@ -92,7 +92,7 @@ type tenderSearchResponse struct {
 	Source     source         `json:"source"`
 }
 
-func searchTenders(searcher tenderSearcher, catalog tenderCatalog) http.HandlerFunc {
+func searchTenders(searcher searchService, catalog tenderCatalog) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		req, err := parseTenderSearch(r.URL.Query())
 		if err != nil {
@@ -127,6 +127,19 @@ func searchTenders(searcher tenderSearcher, catalog tenderCatalog) http.HandlerF
 // parseTenderSearch validates the query string at the edge, so every problem
 // is reported with the parameter that caused it.
 func parseTenderSearch(v url.Values) (search.Request, error) {
+	req, err := parseSearch(v, search.CorpusTenders, false)
+	if err != nil {
+		return search.Request{}, err
+	}
+	if req.Filters, err = parseTenderFilters(v); err != nil {
+		return search.Request{}, err
+	}
+	return req, nil
+}
+
+// parseSearch validates the parameters every search shares: q, variant among
+// those corpus serves in this deployment, limit and cursor.
+func parseSearch(v url.Values, corpus search.Corpus, lab bool) (search.Request, error) {
 	q, err := textParam(v, "q", maxQueryLength)
 	if err != nil {
 		return search.Request{}, err
@@ -134,11 +147,7 @@ func parseTenderSearch(v url.Values) (search.Request, error) {
 	if q = strings.TrimSpace(q); q == "" {
 		return search.Request{}, invalidArgument("q", "Escriba qué busca: el parámetro q no puede estar vacío.")
 	}
-	variant, err := search.ParseVariant(v.Get("variant"))
-	if err != nil {
-		return search.Request{}, err
-	}
-	filters, err := parseTenderFilters(v)
+	variant, err := search.ParseVariant(v.Get("variant"), search.Variants(corpus, lab))
 	if err != nil {
 		return search.Request{}, err
 	}
@@ -150,14 +159,7 @@ func parseTenderSearch(v url.Values) (search.Request, error) {
 	if err != nil {
 		return search.Request{}, err
 	}
-	return search.Request{
-		Corpus:  search.CorpusTenders,
-		Query:   q,
-		Filters: filters,
-		Variant: variant,
-		Limit:   limit,
-		Cursor:  cursor,
-	}, nil
+	return search.Request{Corpus: corpus, Query: q, Variant: variant, Limit: limit, Cursor: cursor}, nil
 }
 
 // textParam returns the parameter field when it is valid UTF-8 without a NUL
@@ -265,14 +267,31 @@ LEFT JOIN buyer b ON b.buyer_id = t.buyer_id
 WHERE t.tender_id = ANY($1::text[]) AND t.bids_due_at IS NOT NULL
 LIMIT $2`
 
-// tendersUpdatedAtSQL skips runs without a watermark: a run that found no
-// new rows does not make the data older than the run before it.
-const tendersUpdatedAtSQL = `
+// updatedAtSQL skips runs without a watermark: a run that found no new rows
+// does not make the data older than the run before it.
+const updatedAtSQL = `
 SELECT watermark
 FROM ingest_run
-WHERE dataset = 'tenders' AND status = 'succeeded' AND watermark IS NOT NULL
+WHERE dataset = $1 AND status = 'succeeded' AND watermark IS NOT NULL
 ORDER BY finished_at DESC
 LIMIT 1`
+
+// datasetUpdatedAt is the watermark of the last successful run of dataset, or nil
+// when there is none.
+func datasetUpdatedAt(ctx context.Context, pool *pgxpool.Pool, dataset string) (*time.Time, error) {
+	rows, err := pool.Query(ctx, updatedAtSQL, dataset)
+	if err != nil {
+		return nil, fmt.Errorf("read %s watermark: %w", dataset, err)
+	}
+	marks, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		return nil, fmt.Errorf("read %s watermark: %w", dataset, err)
+	}
+	if len(marks) == 0 {
+		return nil, nil
+	}
+	return &marks[0], nil
+}
 
 // pgTenderCatalog reads tenders, buyers and ingestion runs from PostgreSQL.
 type pgTenderCatalog struct {
@@ -301,16 +320,5 @@ func (c pgTenderCatalog) Tenders(ctx context.Context, ids []string) (map[string]
 }
 
 func (c pgTenderCatalog) TendersUpdatedAt(ctx context.Context) (*time.Time, error) {
-	rows, err := c.pool.Query(ctx, tendersUpdatedAtSQL)
-	if err != nil {
-		return nil, fmt.Errorf("read tenders watermark: %w", err)
-	}
-	marks, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
-	if err != nil {
-		return nil, fmt.Errorf("read tenders watermark: %w", err)
-	}
-	if len(marks) == 0 {
-		return nil, nil
-	}
-	return &marks[0], nil
+	return datasetUpdatedAt(ctx, c.pool, "tenders")
 }

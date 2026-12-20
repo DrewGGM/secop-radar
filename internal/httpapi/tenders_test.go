@@ -104,7 +104,7 @@ type apiServer struct {
 
 // newAPIServer builds the real handler around searcher and catalog. A nil
 // catalog or searcher stands for routes that do not reach them.
-func newAPIServer(t *testing.T, searcher tenderSearcher, catalog *fakeCatalog) apiServer {
+func newAPIServer(t *testing.T, searcher searchService, catalog *fakeCatalog) apiServer {
 	t.Helper()
 	d := handlerDeps{db: downDB(t), search: searcher}
 	if catalog != nil {
@@ -254,7 +254,7 @@ func TestTendersUnknownVariantIs400WithTheValidOnes(t *testing.T) {
 func TestTendersInvalidCursorIs400(t *testing.T) {
 	// The real service rejects a cursor it did not issue before touching the
 	// database, which here is down.
-	svc := search.NewService(downDB(t), platform.NewClock(nil))
+	svc := search.NewService(downDB(t), nil, platform.NewClock(nil))
 	rec := newAPIServer(t, svc, &fakeCatalog{}).get(t, "/v1/tenders?q=papeleria&cursor=no-es-un-cursor")
 	assertInvalidArgument(t, rec, "cursor")
 }
