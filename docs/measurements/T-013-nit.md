@@ -55,6 +55,6 @@ Un mismo código puede llegar de varias fuentes con clasificaciones distintas. `
 
 ## Seudónimo de las personas naturales
 
-El `doc_key` de una persona natural se calcula siempre con el tipo de documento vacío, `Pseudonymize(clave, "nat", "", número)`, aunque [ADR-0004](../adr/ADR-0004-privacidad-por-construccion.md) escribe `"nat" ‖ tipo ‖ número`: los procesos no traen el tipo, y con él la misma persona tendría un seudónimo distinto en cada conjunto, de modo que una solicitud de retiro (FR-27) no encontraría todas sus filas. La redacción del ADR queda pendiente de una tarea autorizada a tocarlo.
+El `doc_key` de una persona natural se calcula siempre con el tipo de documento vacío, `Pseudonymize(clave, "nat", "", número)`: los procesos no traen el tipo, y con él la misma persona tendría un seudónimo distinto en cada conjunto, de modo que una solicitud de retiro (FR-27) no encontraría todas sus filas. [ADR-0004](../adr/ADR-0004-privacidad-por-construccion.md) §3 recoge esa fórmula desde el 2026-12-20, antes de la ingesta completa de T-014, porque cambiarla después obliga a recalcular todos los seudónimos.
 
 El `supplier_id` de una persona natural es su código de SECOP, que el registro de proveedores de SECOP publica junto a su nombre y documento: quien tenga el código puede volver a identificarla en la fuente. La API no lo expone todavía; que no lo muestre para personas naturales queda para las tareas de la ficha y la red de proveedores.

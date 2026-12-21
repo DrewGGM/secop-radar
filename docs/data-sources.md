@@ -113,8 +113,8 @@ La ingesta construye el parámetro `$select` exclusivamente con estas listas. Un
 |---|---|
 | Clasificación de persona | Un proveedor es **persona jurídica** solo si su documento es de tipo NIT, tiene 9 dígitos y empieza por 8 o 9 **[A]** (A-8). Cualquier otro caso, incluido el dato ausente, se trata como **persona natural** (denegar por defecto) |
 | Documento de persona jurídica | Se conserva el NIT en claro: identifica a una empresa, no a una persona |
-| Documento de persona natural | Se sustituye por `HMAC-SHA256(clave, tipo ‖ número)`; nombre descartado |
-| Representante legal | Solo se conserva para personas jurídicas: nombre en claro, identificador sustituido por el mismo HMAC |
+| Documento de persona natural | Se sustituye por `HMAC-SHA256(clave, "nat" ‖ "" ‖ número)`, con el tipo siempre vacío para que la misma persona tenga el mismo seudónimo en todos los conjuntos ([ADR-0004](adr/ADR-0004-privacidad-por-construccion.md) §3); nombre descartado |
+| Representante legal | Solo se conserva para personas jurídicas: nombre en claro, identificador sustituido por `HMAC-SHA256(clave, "rep" ‖ "" ‖ número)` |
 
 ## 5. Acceso a la API
 
