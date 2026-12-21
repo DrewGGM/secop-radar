@@ -79,9 +79,32 @@ WHERE (s.kind, s.doc_key, s.name, s.is_sme, s.department) IS DISTINCT FROM (
     COALESCE(EXCLUDED.department, s.department))
 RETURNING xmax = 0`
 
+// A supplier that turns natural loses its representatives (ADR-0004 §3): its
+// links, the representative on its contracts and every representative left
+// with no other supplier. The deleted links are still visible to the outer
+// DELETE, hence the explicit exclusion. Only the few suppliers stored as
+// legal persons before the upsert need it: run for every natural supplier of
+// a page it took over a second per page on 2026-12-20. The rows found are
+// locked until the upsert and the drop commit together.
+const (
+	storedLegalSQL = `SELECT supplier_id FROM supplier WHERE supplier_id = ANY($1::text[]) AND kind = 'legal'
+FOR UPDATE`
+	dropNaturalRepsSQL = `
+WITH nat AS (SELECT unnest($1::text[]) AS supplier_id),
+     gone AS (DELETE FROM supplier_rep sr USING nat WHERE sr.supplier_id = nat.supplier_id RETURNING sr.rep_id),
+     unsigned AS (UPDATE contract c SET rep_id = NULL FROM nat
+                  WHERE c.supplier_id = nat.supplier_id AND c.rep_id IS NOT NULL RETURNING c.contract_id)
+DELETE FROM legal_rep r
+WHERE r.rep_id IN (SELECT rep_id FROM gone)
+  AND NOT EXISTS (SELECT 1 FROM supplier_rep x
+                  WHERE x.rep_id = r.rep_id AND x.supplier_id NOT IN (SELECT supplier_id FROM nat))`
+)
+
 // UpsertSuppliers writes ss in one statement, merging each with the stored
-// row as merge describes. A supplier repeated in ss is merged in order first
-// and counted once.
+// row as merge describes, and drops the representatives of those that turn
+// natural, in one transaction: a supplier can never be left natural with a
+// representative. A supplier repeated in ss is merged in order first and
+// counted once.
 func (s *Store) UpsertSuppliers(ctx context.Context, ss []Supplier) (UpsertStats, error) {
 	ss = mergeByID(ss)
 	if len(ss) == 0 {
@@ -97,13 +120,23 @@ func (s *Store) UpsertSuppliers(ctx context.Context, ss []Supplier) (UpsertStats
 		ids[i], kinds[i], keys[i] = sp.SupplierID, string(sp.Kind), sp.DocKey
 		names[i], smes[i], departments[i] = sp.Name, sp.IsSME, sp.Department
 	}
-	rows, err := s.pool.Query(ctx, upsertSuppliersSQL, ids, kinds, keys, names, smes, departments)
+	var inserted []bool
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		turned, err := storedLegal(ctx, tx, ss)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, upsertSuppliersSQL, ids, kinds, keys, names, smes, departments)
+		if err != nil {
+			return fmt.Errorf("upsert %d suppliers: %w", len(ss), err)
+		}
+		if inserted, err = pgx.CollectRows(rows, pgx.RowTo[bool]); err != nil {
+			return fmt.Errorf("upsert %d suppliers: %w", len(ss), err)
+		}
+		return dropRepresentatives(ctx, tx, turned)
+	})
 	if err != nil {
-		return UpsertStats{}, fmt.Errorf("upsert %d suppliers: %w", len(ss), err)
-	}
-	inserted, err := pgx.CollectRows(rows, pgx.RowTo[bool])
-	if err != nil {
-		return UpsertStats{}, fmt.Errorf("upsert %d suppliers: %w", len(ss), err)
+		return UpsertStats{}, err
 	}
 	var st UpsertStats
 	for _, ins := range inserted {
@@ -115,6 +148,39 @@ func (s *Store) UpsertSuppliers(ctx context.Context, ss []Supplier) (UpsertStats
 	}
 	st.Unchanged = len(ss) - st.Inserted - st.Updated
 	return st, nil
+}
+
+func dropRepresentatives(ctx context.Context, tx pgx.Tx, turned []string) error {
+	if len(turned) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, dropNaturalRepsSQL, turned); err != nil {
+		return fmt.Errorf("drop representatives of %d suppliers turned natural: %w", len(turned), err)
+	}
+	return nil
+}
+
+// storedLegal returns the suppliers of ss that arrive as natural persons and
+// are stored as legal ones: the upsert turns them natural.
+func storedLegal(ctx context.Context, tx pgx.Tx, ss []Supplier) ([]string, error) {
+	var natural []string
+	for _, sp := range ss {
+		if sp.Kind == KindNatural {
+			natural = append(natural, sp.SupplierID)
+		}
+	}
+	if len(natural) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, storedLegalSQL, natural)
+	if err != nil {
+		return nil, fmt.Errorf("find legal suppliers turning natural: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("find legal suppliers turning natural: %w", err)
+	}
+	return ids, nil
 }
 
 // mergeByID folds repeated suppliers with merge, keeping the position of the
@@ -137,7 +203,7 @@ func mergeByID(ss []Supplier) []Supplier {
 }
 
 // AwardedSupplier says which supplier won a tender, as of the tender's
-// version SourceUpdatedAt; an empty SupplierID means none.
+// version SourceUpdatedAt.
 type AwardedSupplier struct {
 	TenderID        string
 	SupplierID      string
@@ -145,7 +211,11 @@ type AwardedSupplier struct {
 }
 
 // A link is written only onto the stored version it was read with, so a raw
-// page older than the stored tender cannot bring back its old winner.
+// page older than the stored tender cannot bring back its old winner. A link
+// never clears a winner: UpsertTenders drops it when a new version of the
+// tender arrives, so a row without supplier columns at the stored version,
+// such as one of a raw file written before they were allowlisted, cannot
+// erase it (Q-41).
 const linkAwardedSQL = `
 UPDATE tender t SET awarded_supplier_id = l.supplier
 FROM unnest($1::text[], $2::text[], $3::timestamptz[]) AS l(tender, supplier, updated)
@@ -162,13 +232,10 @@ func (s *Store) LinkAwardedSuppliers(ctx context.Context, links []AwardedSupplie
 		return nil
 	}
 	tenders := make([]string, len(links))
-	suppliers := make([]*string, len(links))
+	suppliers := make([]string, len(links))
 	updated := make([]*time.Time, len(links))
 	for i, l := range links {
-		tenders[i], updated[i] = l.TenderID, l.SourceUpdatedAt
-		if l.SupplierID != "" {
-			suppliers[i] = &l.SupplierID
-		}
+		tenders[i], suppliers[i], updated[i] = l.TenderID, l.SupplierID, l.SourceUpdatedAt
 	}
 	if _, err := s.pool.Exec(ctx, linkAwardedSQL, tenders, suppliers, updated); err != nil {
 		return fmt.Errorf("link %d awarded suppliers: %w", len(links), err)

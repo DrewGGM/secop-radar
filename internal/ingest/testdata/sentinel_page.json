@@ -1,5 +1,5 @@
 {
-  "note": "Synthetic page for TestSentinel (ADR-0004). The document 1012345678 and the name CENTINELA DE PRUEBA NATURAL are made up; the first row awards a tender to that natural person, the second to a legal person, the third is not awarded.",
+  "note": "Synthetic page for TestSentinel and TestSentinelContracts (ADR-0004). The document 1012345678, the name CENTINELA DE PRUEBA NATURAL and the representative document 1098000111 are made up. In rows, the first awards a tender to that natural person, the second to a legal person, the third is not awarded. In contract_rows, the first is a contract with the natural person, who also appears as its representative and, without any keyword, in its object; the second is with a legal person whose representative has the sentinel representative document; the third has a filler representative.",
   "sentinel_document": "1012345678",
   "sentinel_name": "CENTINELA DE PRUEBA NATURAL",
   "rows": [
@@ -45,6 +45,64 @@
       "codigoproveedor": "No Definido",
       "nit_del_proveedor_adjudicado": "No Definido",
       "nombre_del_proveedor": "No Definido"
+    }
+  ],
+  "sentinel_rep_document": "1098000111",
+  "contract_rows": [
+    {
+      "nombre_entidad": "ALCALDIA DE PRUEBA",
+      "nit_entidad": "891280000",
+      "codigo_entidad": "700000001",
+      "modalidad_de_contratacion": "Contratación directa",
+      "ultima_actualizacion": "2026-11-19T11:00:00.000",
+      "fecha_de_firma": "2026-11-18T00:00:00.000",
+      "valor_del_contrato": "12500000",
+      "id_contrato": "CO1.PCCNTR.900001",
+      "proceso_de_compra": "CO1.BDOS.900001",
+      "codigo_proveedor": "700000101",
+      "tipodocproveedor": "Cédula de Ciudadanía",
+      "documento_proveedor": "1012345678",
+      "proveedor_adjudicado": "CENTINELA DE PRUEBA NATURAL",
+      "nombre_representante_legal": "CENTINELA DE PRUEBA NATURAL",
+      "identificaci_n_representante_legal": "1012345678",
+      "objeto_del_contrato": "Prestación de servicios de CENTINELA DE PRUEBA NATURAL 1012345678",
+      "descripcion_del_proceso": "Contratista con cédula 1.012.345.678"
+    },
+    {
+      "nombre_entidad": "ALCALDIA DE PRUEBA",
+      "nit_entidad": "891280000",
+      "codigo_entidad": "700000001",
+      "modalidad_de_contratacion": "Contratación directa",
+      "ultima_actualizacion": "2026-11-19T11:00:00.000",
+      "fecha_de_firma": "2026-11-18T00:00:00.000",
+      "valor_del_contrato": "12500000",
+      "id_contrato": "CO1.PCCNTR.900002",
+      "proceso_de_compra": "CO1.BDOS.999999",
+      "codigo_proveedor": "700000102",
+      "tipodocproveedor": "NIT",
+      "documento_proveedor": "900.123.456-7",
+      "proveedor_adjudicado": "PAPELERIA DE PRUEBA SAS",
+      "nombre_representante_legal": "REPRESENTANTE DE PRUEBA",
+      "identificaci_n_representante_legal": "1.098.000.111",
+      "objeto_del_contrato": "Suministro de papelería"
+    },
+    {
+      "nombre_entidad": "ALCALDIA DE PRUEBA",
+      "nit_entidad": "891280000",
+      "codigo_entidad": "700000001",
+      "modalidad_de_contratacion": "Contratación directa",
+      "ultima_actualizacion": "2026-11-19T11:00:00.000",
+      "fecha_de_firma": "2026-11-18T00:00:00.000",
+      "valor_del_contrato": "12500000",
+      "id_contrato": "CO1.PCCNTR.900003",
+      "proceso_de_compra": "CO1.BDOS.999998",
+      "codigo_proveedor": "700000103",
+      "tipodocproveedor": "NIT",
+      "documento_proveedor": "800123456",
+      "proveedor_adjudicado": "OBRAS DE PRUEBA LTDA",
+      "nombre_representante_legal": "No Definido",
+      "identificaci_n_representante_legal": "0",
+      "objeto_del_contrato": "Mantenimiento de vías"
     }
   ]
 }

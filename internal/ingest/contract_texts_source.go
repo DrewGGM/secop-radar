@@ -128,12 +128,12 @@ func contractTextPages(ctx context.Context, client *socrata.Client, dataset stri
 // prefetch reads one page ahead in its own goroutine, so the next request is
 // in flight while the current page is written. When the consumer stops it
 // cancels the reader and waits for it.
-func prefetch(ctx context.Context, open func(context.Context) iter.Seq2[textPage, error]) iter.Seq2[textPage, error] {
+func prefetch[P any](ctx context.Context, open func(context.Context) iter.Seq2[P, error]) iter.Seq2[P, error] {
 	type item struct {
-		p   textPage
+		p   P
 		err error
 	}
-	return func(yield func(textPage, error) bool) {
+	return func(yield func(P, error) bool) {
 		ctx, cancel := context.WithCancel(ctx)
 		ch := make(chan item, 1)
 		go func() {

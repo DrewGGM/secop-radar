@@ -47,7 +47,7 @@ func transformedInTransit(d Dataset) []string {
 	if !ok {
 		return nil
 	}
-	return []string{c.doc, c.name}
+	return slices.DeleteFunc([]string{c.doc, c.docType, c.name, c.repDoc, c.repName}, func(s string) bool { return s == "" })
 }
 
 func TestAllowlist(t *testing.T) {
@@ -62,8 +62,8 @@ func TestAllowlist(t *testing.T) {
 				t.Errorf("Allowlist(%s) has the starred column %q, which nothing transforms in transit", d, c)
 			}
 		}
-		if d == DatasetTenders && !slices.Equal(got, all) {
-			t.Errorf("Allowlist(tenders) = %v, want all of §4 %v", got, all)
+		if (d == DatasetTenders || d == DatasetContracts) && !slices.Equal(got, all) {
+			t.Errorf("Allowlist(%s) = %v, want all of §4 %v", d, got, all)
 		}
 	}
 	if Allowlist("unknown") != nil {
@@ -234,17 +234,6 @@ func TestRawPagesReportsBrokenDirectory(t *testing.T) {
 	}
 }
 
-func TestTendersQuery(t *testing.T) {
-	since := time.Date(2026, 11, 18, 5, 0, 0, 0, time.UTC)
-	q := tendersQuery("p6dx-8zbt", since)
-	if q.Dataset != "p6dx-8zbt" || q.Order != "id_del_proceso,:id" || !slices.Equal(q.Select, Allowlist(DatasetTenders)) {
-		t.Errorf("query = %+v", q)
-	}
-	if want := "fecha_de_ultima_publicaci >= '2026-11-18T00:00:00'"; q.Where != want {
-		t.Errorf("Where = %q, want %q (source dates are Bogotá local time)", q.Where, want)
-	}
-}
-
 func TestRunRejectsInvalidOptions(t *testing.T) {
 	ok := Deps{Socrata: socrata.New(socrata.Options{BaseURL: "https://www.datos.gov.co"}), RawDir: t.TempDir()}
 	ok.Config.Datasets = map[string]string{"tenders": "p6dx-8zbt"}
@@ -259,7 +248,7 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 		d Deps
 		o Options
 	}{
-		"unsupported dataset": {ok, Options{Dataset: DatasetContracts, Since: since}},
+		"unsupported dataset": {ok, Options{Dataset: DatasetBids, Since: since}},
 		"missing since":       {ok, Options{Dataset: DatasetTenders}},
 		"missing raw dir":     {noRaw, Options{Dataset: DatasetTenders, Since: since}},
 		"missing client":      {noSource, Options{Dataset: DatasetTenders, Since: since}},

@@ -20,9 +20,9 @@ const (
 // allowlists are the columns of docs/data-sources.md §4. A starred column
 // (supplier documents, names and legal representatives) joins a list only
 // together with the transformation that protects it (supplierColumns), so it
-// cannot reach the system before that code exists: the tenders list is
-// complete, the other datasets get theirs in T-014 and T-028. Changing a list
-// requires changing ADR-0004.
+// cannot reach the system before that code exists: the tenders and
+// contracts lists are complete, the other datasets get theirs in T-028.
+// Changing a list requires changing ADR-0004.
 var allowlists = map[Dataset][]string{
 	DatasetContracts: {
 		"id_contrato", "referencia_del_contrato", "proceso_de_compra", "estado_contrato",
@@ -32,7 +32,9 @@ var allowlists = map[Dataset][]string{
 		"justificacion_modalidad_de", "fecha_de_firma", "fecha_de_inicio_del_contrato",
 		"fecha_de_fin_del_contrato", "duraci_n_del_contrato", "dias_adicionados",
 		"valor_del_contrato", "origen_de_los_recursos", "destino_gasto", "es_grupo", "es_pyme",
-		"urlproceso", "ultima_actualizacion", "codigo_proveedor",
+		"urlproceso", "ultima_actualizacion", "codigo_proveedor", "tipodocproveedor",
+		"documento_proveedor", "proveedor_adjudicado", "nombre_representante_legal",
+		"identificaci_n_representante_legal",
 	},
 	DatasetTenders: {
 		"id_del_proceso", "referencia_del_proceso", "id_del_portafolio", "entidad",

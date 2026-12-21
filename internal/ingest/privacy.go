@@ -4,7 +4,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"maps"
 	"regexp"
 	"strings"
 	"unicode"
@@ -14,14 +13,19 @@ import (
 )
 
 // freeText are the columns written by people rather than by the platform,
-// where a contractor's document number can appear (ADR-0004 §3), and the
-// name of an awarded legal person, which is kept and may carry one too.
+// where a contractor's document number can appear (ADR-0004 §3): the texts,
+// the references an entity gives its processes and contracts, and the names
+// kept in clear, of an awarded legal person and of its representative.
 var freeText = map[string]bool{
+	"referencia_del_contrato":       true,
+	"referencia_del_proceso":        true,
 	"objeto_del_contrato":           true,
 	"descripcion_del_proceso":       true,
 	"descripci_n_del_procedimiento": true,
 	"nombre_del_procedimiento":      true,
 	"nombre_del_proveedor":          true,
+	"proveedor_adjudicado":          true,
+	"nombre_representante_legal":    true,
 }
 
 // blank is what search.NormalizeText turns into a space: every space and
@@ -228,85 +232,6 @@ func foldWidth(s string) string {
 		}
 		return r
 	}, s)
-}
-
-// supplierCols names the columns of a dataset that identify a supplier. They
-// are allowlisted, but only in transit: pseudonymize turns them into their
-// storable form, and transform drops anything else.
-type supplierCols struct {
-	// doc holds the document number. In tenders it is the NIT column of the
-	// awarded supplier, which the source fills with the cédula of a natural
-	// person: the column has no document type, so it is read as a NIT and the
-	// rule of ClassifySupplier decides.
-	doc  string
-	name string
-}
-
-// naturalDocType is the document type every natural pseudonym is computed
-// with, whatever the source says: the tenders carry no type, and the same
-// person must get the same doc_key from every dataset, or a withdrawal
-// request (FR-27) could not find all of its rows.
-const naturalDocType = ""
-
-var supplierColumns = map[Dataset]supplierCols{
-	DatasetTenders: {doc: "nit_del_proveedor_adjudicado", name: "nombre_del_proveedor"},
-}
-
-// pseudonymPrefix marks a document already replaced by the pseudonym of a
-// natural person, the form raw files keep.
-const pseudonymPrefix = "nat:"
-
-var storedPseudonym = regexp.MustCompile(`^nat:[0-9a-f]{64}$`)
-
-// keepStorableSupplier leaves in row a supplier document only as the NIT of a
-// legal person, with its name, or as the pseudonym of a natural person,
-// without one. Anything else, such as a document that did not go through
-// pseudonymize, is dropped with its name.
-func keepStorableSupplier(row map[string]any, c supplierCols) {
-	doc, _ := row[c.doc].(string)
-	switch {
-	case storedPseudonym.MatchString(doc):
-		delete(row, c.name)
-	case legalNIT(doc):
-	default:
-		delete(row, c.doc)
-		delete(row, c.name)
-	}
-}
-
-// pseudonymize replaces, in rows straight from the API, each supplier
-// document with its storable form: the normalized NIT of a legal person, or
-// "nat:" and the pseudonym of a natural person, whose name it drops. A
-// placeholder document ("No Definido", "0") identifies nobody and is dropped
-// with its name, and so is every natural document when key is nil. A value
-// that is a pseudonym already, as in a raw file, stays. The input rows are
-// not modified.
-func pseudonymize(d Dataset, rows []map[string]any, key []byte) []map[string]any {
-	c, ok := supplierColumns[d]
-	if !ok {
-		return rows
-	}
-	out := make([]map[string]any, len(rows))
-	for i, row := range rows {
-		out[i] = row
-		doc, isText := row[c.doc].(string)
-		if !isText || storedPseudonym.MatchString(doc) {
-			continue
-		}
-		r := maps.Clone(row)
-		switch n := NormalizeDoc(doc); {
-		case ClassifySupplier("NIT", doc) == catalog.KindLegal:
-			r[c.doc] = n
-		case placeholderDoc(n) || key == nil:
-			delete(r, c.doc)
-			delete(r, c.name)
-		default:
-			r[c.doc] = pseudonymPrefix + Pseudonymize(key, labelNatural, naturalDocType, doc)
-			delete(r, c.name)
-		}
-		out[i] = r
-	}
-	return out
 }
 
 // The labels of Pseudonymize keep a person's representative id apart from

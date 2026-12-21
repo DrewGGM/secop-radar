@@ -30,10 +30,12 @@ const usage = `uso: radar <subcomando> [opciones]
 subcomandos:
   serve     sirve la API HTTP y la interfaz web en RADAR_HTTP_ADDR
   migrate   aplica las migraciones pendientes a RADAR_DATABASE_URL
-  ingest    --dataset tenders (--since <fecha> | --from-raw <dir>)
-            trae los procesos publicados o actualizados desde <fecha>
-            (AAAA-MM-DD o RFC 3339), o reconstruye las tablas desde los
-            archivos crudos de <dir> sin llamar a la API
+  ingest    --dataset (tenders | contracts) (--since <fecha> | --from-raw <dir>)
+            trae los procesos o contratos actualizados desde <fecha>
+            (AAAA-MM-DD o RFC 3339) y todos los que no tienen fecha, o
+            reconstruye las tablas desde los archivos crudos de <dir> sin
+            llamar a la API; una ejecución detenida se retoma con --since
+            igual a la marca de agua que dejó en ingest_run
   ingest    --dataset contracts --texts-only
             indexa el objeto y la descripción de los contratos, sin
             archivos crudos; retoma desde la marca de agua de la última
@@ -128,21 +130,30 @@ func parseIngest(args []string) (action, error) {
 	if *textsOnly {
 		return textsOnlyAction(*dataset, *since, *fromRaw)
 	}
-	if ingest.Dataset(*dataset) != ingest.DatasetTenders {
-		return nil, fmt.Errorf("ingest: --dataset=%q no es válido; tenders, o contracts con --texts-only", *dataset)
+	o, err := ingestOptions(*dataset, *since, *fromRaw)
+	if err != nil {
+		return nil, err
 	}
-	o := ingest.Options{Dataset: ingest.DatasetTenders, FromRaw: *fromRaw}
+	return func(cfg platform.Config) error { return runIngest(cfg, o) }, nil
+}
+
+func ingestOptions(dataset, since, fromRaw string) (ingest.Options, error) {
+	d := ingest.Dataset(dataset)
+	if d != ingest.DatasetTenders && d != ingest.DatasetContracts {
+		return ingest.Options{}, fmt.Errorf("ingest: --dataset=%q no es válido; tenders o contracts", dataset)
+	}
+	o := ingest.Options{Dataset: d, FromRaw: fromRaw}
 	switch {
-	case (*since == "") == (*fromRaw == ""):
-		return nil, errors.New("ingest: indique exactamente uno de --since o --from-raw")
-	case *since != "":
-		t, err := parseSince(*since)
+	case (since == "") == (fromRaw == ""):
+		return ingest.Options{}, errors.New("ingest: indique exactamente uno de --since o --from-raw")
+	case since != "":
+		t, err := parseSince(since)
 		if err != nil {
-			return nil, err
+			return ingest.Options{}, err
 		}
 		o.Since = t
 	}
-	return func(cfg platform.Config) error { return runIngest(cfg, o) }, nil
+	return o, nil
 }
 
 func parseClassifySample(args []string) (action, error) {
@@ -266,7 +277,8 @@ func runIngest(cfg platform.Config, o ingest.Options) error {
 			return err
 		}
 		slog.Info("ingest finished", slog.String("run_id", rep.RunID.String()), slog.String("dataset", string(o.Dataset)),
-			slog.Int("rows_seen", rep.RowsSeen), slog.Int("rows_changed", rep.RowsChanged))
+			slog.Int("rows_seen", rep.RowsSeen), slog.Int("rows_changed", rep.RowsChanged),
+			slog.Int("orphan_contracts", rep.OrphanContracts))
 		return nil
 	})
 }
@@ -275,8 +287,8 @@ func runContractTexts(cfg platform.Config) error {
 	if cfg.Snapshot != nil {
 		return errSnapshotIngest
 	}
-	// No supplier column is read here yet, but every ingestion from the API
-	// demands the key (ADR-0004 §4): T-014 adds them to this same dataset.
+	// No supplier column is read here, but every ingestion from the API
+	// demands the key (ADR-0004 §4), and the full contracts run reads them.
 	if _, err := platform.LoadPseudonymKey(); err != nil {
 		return fmt.Errorf("ingest: %w", err)
 	}

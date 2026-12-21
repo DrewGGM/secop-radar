@@ -9,7 +9,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -77,8 +79,10 @@ func freshDatabase(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// fakeSource serves one page of rows as the SODA API would and records each
-// request's query.
+// fakeSource serves one page of rows as the SODA API would to a keyset walk,
+// and records each request's query: the dated phase gets the rows with a
+// date, the undated phase the rest, each with the system id the walk breaks
+// ties with.
 type fakeSource struct {
 	rows    []map[string]any
 	status  int
@@ -96,7 +100,20 @@ func (f *fakeSource) start(t *testing.T) *socrata.Client {
 			http.Error(w, cmp.Or(f.body, "bad query"), f.status)
 			return
 		}
-		if err := json.NewEncoder(w).Encode(f.rows); err != nil {
+		undated := strings.Contains(r.URL.Query().Get("$where"), " IS NULL")
+		page := []map[string]any{}
+		for i, row := range f.rows {
+			_, dated := row["fecha_de_ultima_publicaci"]
+			if _, ok := row["ultima_actualizacion"]; ok {
+				dated = true
+			}
+			if dated != undated {
+				row = maps.Clone(row)
+				row[":id"] = fmt.Sprintf("row-%04d", i)
+				page = append(page, row)
+			}
+		}
+		if err := json.NewEncoder(w).Encode(page); err != nil {
 			t.Errorf("encode page: %v", err)
 		}
 	}))
@@ -117,7 +134,7 @@ var since = time.Date(2026, 11, 18, 5, 0, 0, 0, time.UTC)
 
 func deps(pool *pgxpool.Pool, client *socrata.Client, rawDir string) Deps {
 	d := Deps{Socrata: client, Catalog: catalog.NewStore(pool), RawDir: rawDir}
-	d.Config.Datasets = map[string]string{"tenders": "p6dx-8zbt"}
+	d.Config.Datasets = map[string]string{"tenders": "p6dx-8zbt", "contracts": "jbjy-vk9h"}
 	d.Config.PseudonymKey = testKey
 	return d
 }
@@ -163,10 +180,14 @@ func TestRunIngestsRecordedPage(t *testing.T) {
 	assertNoDocument(t, pool, rawFile)
 }
 
+// assertQuery checks the first request of a tenders run: the allowlist and
+// the system id, in date order from since (Bogotá local time), from the first
+// row, never by offset.
 func assertQuery(t *testing.T, q url.Values) {
 	t.Helper()
-	if q.Get("$select") != strings.Join(Allowlist(DatasetTenders), ",") || q.Get("$order") != "id_del_proceso,:id" ||
-		q.Get("$where") != "fecha_de_ultima_publicaci >= '2026-11-18T00:00:00'" {
+	if q.Get("$select") != strings.Join(append(Allowlist(DatasetTenders), ":id"), ",") ||
+		q.Get("$order") != "fecha_de_ultima_publicaci,:id" || q.Get("$offset") != "0" ||
+		q.Get("$where") != "fecha_de_ultima_publicaci IS NOT NULL AND fecha_de_ultima_publicaci >= '2026-11-18T00:00:00.000'" {
 		t.Errorf("query = %v", q)
 	}
 }
@@ -307,8 +328,8 @@ func TestRunFromRawRebuildsTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("from-raw Run: %v", err)
 	}
-	if calls := src.calls.Load(); calls != 1 {
-		t.Errorf("source calls = %d, want only the API run's", calls)
+	if calls := src.calls.Load(); calls != 2 {
+		t.Errorf("source calls = %d, want only the API run's dated and undated pages", calls)
 	}
 	if fromRaw.RowsSeen != 20 || fromRaw.RowsChanged != 20 {
 		t.Errorf("from-raw report = %+v, want 20 rows rebuilt", fromRaw)

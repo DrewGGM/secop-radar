@@ -4,6 +4,7 @@ package ingest
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestRunRefusesWhileAnotherRunHoldsTheLock(t *testing.T) {
@@ -63,9 +65,42 @@ func TestRunRecordsFailureQuotingABrokenBody(t *testing.T) {
 	assertRun(t, pool, rep.RunID, statusFailed, 0, 0)
 }
 
-// TestRunFailedMidwayLeavesNoWatermark fails after one page was loaded: the
-// newest date seen so far is not a point a later run may resume from.
-func TestRunFailedMidwayLeavesNoWatermark(t *testing.T) {
+// runWatermarkIsNewest reports whether the run kept as its watermark the
+// newest date it loaded; it fails the test on a NULL watermark.
+func runWatermarkIsNewest(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) (kept, isNull bool) {
+	t.Helper()
+	err := pool.QueryRow(t.Context(), `SELECT coalesce(watermark = (SELECT max(source_updated_at) FROM tender), false),
+		watermark IS NULL FROM ingest_run WHERE run_id = $1`, id).Scan(&kept, &isNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kept, isNull
+}
+
+// TestRunFailedMidwayKeepsItsWatermark fails on the request after one page
+// was loaded: rows arrive in date order, so the newest date loaded is where
+// the next run resumes from.
+func TestRunFailedMidwayKeepsItsWatermark(t *testing.T) {
+	pool := freshDatabase(t)
+	rows := pageWithDocument(t)
+	for i, r := range rows {
+		r[":id"] = fmt.Sprintf("row-%04d", i)
+	}
+	src := &scriptedSource{pages: [][]map[string]any{rows}, failAt: 2}
+	rep, err := Run(t.Context(), deps(pool, src.start(t), t.TempDir()), Options{Dataset: DatasetTenders, Since: since})
+	if err == nil {
+		t.Fatal("Run succeeded over a failing source")
+	}
+	assertRun(t, pool, rep.RunID, statusFailed, 20, 20)
+	if kept, _ := runWatermarkIsNewest(t, pool, rep.RunID); !kept {
+		t.Error("the failed run did not keep the newest date it loaded as its watermark")
+	}
+}
+
+// TestRunFromRawFailedMidwayLeavesNoWatermark: a raw directory written
+// before T-014 holds its pages in id order, so a failed rebuild leaves no
+// point to resume from.
+func TestRunFromRawFailedMidwayLeavesNoWatermark(t *testing.T) {
 	pool := freshDatabase(t)
 	dir := t.TempDir()
 	if err := writeRawPage(dir, 0, transform(DatasetTenders, pageWithDocument(t))); err != nil {
@@ -79,12 +114,8 @@ func TestRunFailedMidwayLeavesNoWatermark(t *testing.T) {
 		t.Fatal("Run succeeded over a broken raw file")
 	}
 	assertRun(t, pool, rep.RunID, statusFailed, 20, 20)
-	var hasWatermark bool
-	if err := pool.QueryRow(t.Context(), `SELECT watermark IS NOT NULL FROM ingest_run WHERE run_id = $1`, rep.RunID).Scan(&hasWatermark); err != nil {
-		t.Fatal(err)
-	}
-	if hasWatermark {
-		t.Error("a failed run left a watermark")
+	if _, isNull := runWatermarkIsNewest(t, pool, rep.RunID); !isNull {
+		t.Error("a failed rebuild from raw files left a watermark")
 	}
 }
 

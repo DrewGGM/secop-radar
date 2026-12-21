@@ -115,6 +115,7 @@ func TestMigrateCreatesTablesAndExtensions(t *testing.T) {
 			"run_id uuid", "dataset text", "started_at timestamp with time zone",
 			"finished_at timestamp with time zone", "status text", "rows_seen integer",
 			"rows_changed integer", "watermark timestamp with time zone", "failure_reason text",
+			"orphan_contracts integer",
 		},
 		"buyer": {
 			"buyer_id text", "nit text", "name text", "department text", "city text", "level text",

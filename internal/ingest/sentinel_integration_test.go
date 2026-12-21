@@ -22,9 +22,11 @@ import (
 )
 
 type sentinelPage struct {
-	Document string           `json:"sentinel_document"`
-	Name     string           `json:"sentinel_name"`
-	Rows     []map[string]any `json:"rows"`
+	Document     string           `json:"sentinel_document"`
+	Name         string           `json:"sentinel_name"`
+	RepDocument  string           `json:"sentinel_rep_document"`
+	Rows         []map[string]any `json:"rows"`
+	ContractRows []map[string]any `json:"contract_rows"`
 }
 
 func loadSentinel(t *testing.T) sentinelPage {
@@ -68,10 +70,44 @@ func TestSentinel(t *testing.T) {
 	if _, err := search.NewIndexer(pool).Sync(t.Context()); err != nil {
 		t.Fatalf("index: %v", err)
 	}
-	needles := []string{page.Document, "1.012.345.678", page.Name}
 	if n := count(t, pool, "supplier"); n != 2 {
 		t.Fatalf("suppliers = %d, want the two awarded ones", n)
 	}
+	assertNoSentinel(t, pool, rawDir, logs, page.Document, "1.012.345.678", page.Name)
+}
+
+// TestSentinelContracts is TestSentinel for contracts: the natural person
+// signs a contract, appears as its representative and, with no keyword
+// before the number, in its object; a legal person's representative has
+// another document. Neither document nor the natural name is stored, logged
+// or written to a raw file.
+func TestSentinelContracts(t *testing.T) {
+	page := loadSentinel(t)
+	logs := captureLogs(t)
+	pool := freshDatabase(t)
+	rawDir := t.TempDir()
+	d := deps(pool, (&fakeSource{rows: page.Rows}).start(t), rawDir)
+	if _, err := Run(t.Context(), d, Options{Dataset: DatasetTenders, Since: since}); err != nil {
+		t.Fatalf("tenders Run: %v", err)
+	}
+	d.Socrata = (&fakeSource{rows: page.ContractRows}).start(t)
+	rep, err := Run(t.Context(), d, Options{Dataset: DatasetContracts, Since: since})
+	if err != nil {
+		t.Fatalf("contracts Run: %v", err)
+	}
+	if rep.RowsSeen != 3 || rep.OrphanContracts != 2 {
+		t.Errorf("report = %+v, want 3 contracts, 2 of them without a known process", rep)
+	}
+	if n := count(t, pool, "legal_rep"); n != 1 {
+		t.Errorf("legal representatives = %d, want only the legal person's real one", n)
+	}
+	assertNoSentinel(t, pool, rawDir, logs, page.Document, "1.012.345.678", page.Name, page.RepDocument, "1.098.000.111")
+}
+
+// assertNoSentinel looks for each needle in every text column, every raw file
+// under rawDir and the captured logs.
+func assertNoSentinel(t *testing.T, pool *pgxpool.Pool, rawDir string, logs *bytes.Buffer, needles ...string) {
+	t.Helper()
 	for _, needle := range needles {
 		for _, hit := range textColumnHits(t, pool, needle) {
 			t.Errorf("%q reached the database column %s", needle, hit)
@@ -228,6 +264,43 @@ func TestRunStoresAwardedSuppliers(t *testing.T) {
 		t.Fatalf("from-raw Run: %v", err)
 	}
 	assertAwarded(t, rebuilt, page)
+}
+
+// TestAwardedSupplierBelongsToItsVersion reloads the sentinel tenders from
+// raw files without supplier columns, as a raw file written before T-013
+// has them: at the stored version the winner stays (Q-41); a newer version
+// that names no winner drops it.
+func TestAwardedSupplierBelongsToItsVersion(t *testing.T) {
+	page := loadSentinel(t)
+	pool := freshDatabase(t)
+	d := deps(pool, (&fakeSource{rows: page.Rows}).start(t), t.TempDir())
+	if _, err := Run(t.Context(), d, Options{Dataset: DatasetTenders, Since: since}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	reload := func(at string) {
+		t.Helper()
+		rows := transform(DatasetTenders, page.Rows)
+		for _, r := range rows {
+			delete(r, "nit_del_proveedor_adjudicado")
+			delete(r, "nombre_del_proveedor")
+			if at != "" {
+				r["fecha_de_ultima_publicaci"] = at
+			}
+		}
+		dir := t.TempDir()
+		if err := writeRawPage(dir, 0, rows); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Run(t.Context(), d, Options{Dataset: DatasetTenders, FromRaw: dir}); err != nil {
+			t.Fatalf("from-raw Run: %v", err)
+		}
+	}
+	reload("")
+	assertAwarded(t, pool, page)
+	reload("2026-11-20T08:00:00")
+	if links := awardedLinks(t, pool); links["CO1.REQ.900001"] != "" || links["CO1.REQ.900002"] != "" {
+		t.Errorf("awarded links = %v; a new version without a winner keeps none", links)
+	}
 }
 
 func TestUpsertSuppliersMergesTowardNatural(t *testing.T) {

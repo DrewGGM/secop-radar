@@ -341,11 +341,11 @@ Ninguna tarea de M3 en adelante empieza antes de cerrar este hito.
 - **Interfaces:**
   - *Produce:* `catalog.Contract` (campos del diagrama) · `catalog.LegalRep{RepID string; Name string}` · `(*catalog.Store).UpsertContracts(ctx, cs []catalog.Contract) (catalog.UpsertStats, error)` · `(*catalog.Store).UpsertLegalReps(ctx, rs []catalog.LegalRep, links []catalog.SupplierRep) error` · `catalog.SupplierRep{SupplierID, RepID string; SeenAt time.Time}`
 - **Hecho cuando:**
-  - [ ] `0005` crea `contract`, `legal_rep` y `supplier_rep` según architecture.md §6.
-  - [ ] `radar ingest --dataset contracts` usa `Allowlist(DatasetContracts)` completa, transforma proveedor y representante, escribe archivos crudos transformados y es idempotente.
-  - [ ] Representantes solo para personas jurídicas; identificadores de relleno no generan filas.
-  - [ ] Contratos cuyo proceso no existe se conservan y se cuentan en el `ingest.Report` como `orphan_contracts`.
-  - [ ] `TestPrivacyInvariants`: ninguna columna de la base coincide con un nombre de la lista prohibida de data-sources.md §3; ningún `supplier` con `kind = 'natural'` tiene `name`; todo `doc_key` natural tiene 64 hexadecimales.
+  - [x] `0005` crea `contract`, `legal_rep` y `supplier_rep` según architecture.md §6.
+  - [x] `radar ingest --dataset contracts` usa `Allowlist(DatasetContracts)` completa, transforma proveedor y representante, escribe archivos crudos transformados y es idempotente.
+  - [x] Representantes solo para personas jurídicas; identificadores de relleno no generan filas.
+  - [x] Contratos cuyo proceso no existe se conservan y se cuentan en el `ingest.Report` como `orphan_contracts`.
+  - [x] `TestPrivacyInvariants`: ninguna columna de la base coincide con un nombre de la lista prohibida de data-sources.md §3; ningún `supplier` con `kind = 'natural'` tiene `name`; todo `doc_key` natural tiene 64 hexadecimales.
   - [ ] Ingesta completa de procesos y contratos en el laboratorio; `docs/measurements/T-014-union.md` registra la cobertura de `contract.portfolio_id = tender.portfolio_id` con la línea `A-7: verdadero|falso` y, si es falso, la cobertura de la llave alternativa probada.
 - **Verificar:** `go test -count=1 ./internal/ingest/... && go test -tags integration -count=1 ./internal/catalog/... ./internal/ingest/... && grep -q 'A-7:' docs/measurements/T-014-union.md`
 - **Fuera de alcance:** ofertas y registro de proveedores (T-028).

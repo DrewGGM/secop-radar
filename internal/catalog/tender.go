@@ -82,7 +82,8 @@ WHERE buyer.row_hash IS DISTINCT FROM EXCLUDED.row_hash`
 // xmax is zero only on a freshly inserted row, which tells inserts from
 // updates without a second query. A version older than the stored one is left
 // alone, so loading raw directories out of order cannot bring a tender back
-// to stale values.
+// to stale values. A new version drops the awarded supplier of the old one;
+// LinkAwardedSuppliers sets the new version's, if it names one.
 const upsertTendersSQL = `
 INSERT INTO tender (tender_id, portfolio_id, buyer_id, title, description, method, base_price,
     published_at, bids_due_at, unspsc, unique_bidders, awarded, url, source_updated_at, row_hash)
@@ -100,7 +101,9 @@ ON CONFLICT (tender_id) DO UPDATE SET
     base_price = EXCLUDED.base_price, published_at = EXCLUDED.published_at,
     bids_due_at = EXCLUDED.bids_due_at, unspsc = EXCLUDED.unspsc,
     unique_bidders = EXCLUDED.unique_bidders, awarded = EXCLUDED.awarded, url = EXCLUDED.url,
-    source_updated_at = EXCLUDED.source_updated_at, row_hash = EXCLUDED.row_hash
+    source_updated_at = EXCLUDED.source_updated_at, row_hash = EXCLUDED.row_hash,
+    awarded_supplier_id = CASE WHEN EXCLUDED.source_updated_at IS DISTINCT FROM tender.source_updated_at
+                               THEN NULL ELSE tender.awarded_supplier_id END
 WHERE tender.row_hash IS DISTINCT FROM EXCLUDED.row_hash
   AND (tender.source_updated_at IS NULL OR EXCLUDED.source_updated_at IS NULL
        OR EXCLUDED.source_updated_at >= tender.source_updated_at)

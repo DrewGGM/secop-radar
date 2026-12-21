@@ -30,22 +30,25 @@ type Deps struct {
 	Config  platform.Config
 }
 
-// Options selects one run. With FromRaw set, Run rebuilds the tables from that
-// directory of raw files and never calls the API; otherwise it asks the API
-// for the rows published or updated since Since.
+// Options selects one run of tenders or contracts. With FromRaw set, Run
+// rebuilds the tables from that directory of raw files and never calls the
+// API; otherwise it asks the API for the rows published or updated since
+// Since, and for every row without that date.
 type Options struct {
 	Dataset Dataset
 	Since   time.Time
 	FromRaw string
 }
 
-// Report is what Run recorded in ingest_run.
+// Report is what Run recorded in ingest_run. OrphanContracts counts the
+// contracts whose process (PortfolioID) no stored tender has.
 type Report struct {
-	RunID         uuid.UUID
-	RowsSeen      int
-	RowsChanged   int
-	Status        string
-	FailureReason string
+	RunID           uuid.UUID
+	RowsSeen        int
+	RowsChanged     int
+	OrphanContracts int
+	Status          string
+	FailureReason   string
 }
 
 const (
@@ -69,12 +72,18 @@ const (
 	startRunSQL  = `INSERT INTO ingest_run (run_id, dataset, started_at, status) VALUES ($1, $2, now(), 'running')`
 	finishRunSQL = `UPDATE ingest_run SET finished_at = now(), status = $2, rows_seen = $3, rows_changed = $4,
     watermark = $5, failure_reason = NULLIF($6, '') WHERE run_id = $1`
+	// Progress is saved after every page, so a run that is stopped or killed
+	// still leaves the watermark the next one can start from.
+	progressSQL = `UPDATE ingest_run SET rows_seen = $2, rows_changed = $3, watermark = $4, orphan_contracts = $5
+    WHERE run_id = $1`
 )
 
 // Run ingests one dataset under its advisory lock and records the run in
 // ingest_run. Each page is transformed in memory, written as a raw file when
 // it comes from the API, and upserted; a failed run keeps the pages already
-// loaded, since every write is idempotent.
+// loaded, since every write is idempotent, and its watermark: rows arrive in
+// date order, so every date before it was loaded, and a run started with
+// that Since resumes the walk.
 func Run(ctx context.Context, d Deps, o Options) (Report, error) {
 	pages, rawRoot, err := pagesFor(ctx, d, o)
 	if err != nil {
@@ -98,11 +107,12 @@ func Run(ctx context.Context, d Deps, o Options) (Report, error) {
 	watermark, runErr := load(ctx, d.Catalog, o.Dataset, pages, rawDir, key, &rep)
 	rep.Status = statusSucceeded
 	if runErr != nil {
-		// Rows arrive ordered by id, not by date, so the newest date seen
-		// before a failure says nothing about the rows still unread: only a
-		// succeeded run may leave a watermark to resume from.
-		watermark = nil
 		rep.Status, rep.FailureReason = statusFailed, failureReason(runErr)
+		// Raw directories written before T-014 hold their pages in id order,
+		// so a failed rebuild says nothing about the rows still unread.
+		if o.FromRaw != "" {
+			watermark = nil
+		}
 	}
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
@@ -142,7 +152,7 @@ func failureReason(err error) string {
 // pagesFor picks the source of the run and, for the API, the root under which
 // its raw files go.
 func pagesFor(ctx context.Context, d Deps, o Options) (iter.Seq2[socrata.Page, error], string, error) {
-	if o.Dataset != DatasetTenders {
+	if _, ok := keysets[o.Dataset]; !ok {
 		return nil, "", errors.New("dataset not supported yet")
 	}
 	if o.FromRaw != "" {
@@ -159,7 +169,9 @@ func pagesFor(ctx context.Context, d Deps, o Options) (iter.Seq2[socrata.Page, e
 	case len(d.Config.PseudonymKey) != platform.PseudonymKeyBytes:
 		return nil, "", errors.New("an API run needs the 32-byte pseudonym key, or it would drop every natural supplier")
 	}
-	return d.Socrata.Pages(ctx, tendersQuery(id, o.Since)), d.RawDir, nil
+	return prefetch(ctx, func(ctx context.Context) iter.Seq2[socrata.Page, error] {
+		return keysetPages(ctx, d.Socrata, newKeyset(o.Dataset, id, o.Since))
+	}), d.RawDir, nil
 }
 
 func lockDataset(ctx context.Context, pool *pgxpool.Pool, d Dataset) (release func(), err error) {
@@ -185,74 +197,102 @@ func lockDataset(ctx context.Context, pool *pgxpool.Pool, d Dataset) (release fu
 	}, nil
 }
 
-// load consumes pages and returns the newest source update seen, the run's
-// watermark.
+// orphans is the orphan_contracts that the progress of a run records: NULL
+// for any dataset but contracts, and for a contracts run until it loads a
+// page.
+func orphans(d Dataset, n int) *int {
+	if d != DatasetContracts {
+		return nil
+	}
+	return &n
+}
+
+// pageLoad is what writing one page did: the records that changed, the
+// contracts without a known process and the newest source update in it.
+type pageLoad struct {
+	changed, orphans int
+	newest           *time.Time
+}
+
+func (pl *pageLoad) see(t *time.Time) {
+	if t != nil && (pl.newest == nil || t.After(*pl.newest)) {
+		pl.newest = t
+	}
+}
+
+// load consumes pages, saving the progress after each one, and returns the
+// newest source update seen, the run's watermark.
 func load(ctx context.Context, st *catalog.Store, d Dataset, pages iter.Seq2[socrata.Page, error], rawDir string, key []byte, rep *Report) (*time.Time, error) {
-	var watermark *time.Time
+	total := pageLoad{}
 	for p, err := range pages {
 		if err != nil {
-			return watermark, err
+			return total.newest, err
 		}
-		tenders, changed, err := loadPage(ctx, st, d, p, rawDir, key)
+		pl, err := loadPage(ctx, st, d, p, rawDir, key)
 		if err != nil {
-			return watermark, fmt.Errorf("page at offset %d: %w", p.Offset, err)
+			return total.newest, fmt.Errorf("page at offset %d: %w", p.Offset, err)
 		}
 		rep.RowsSeen += len(p.Rows)
-		rep.RowsChanged += changed
-		for _, t := range tenders {
-			if t.SourceUpdatedAt != nil && (watermark == nil || t.SourceUpdatedAt.After(*watermark)) {
-				watermark = t.SourceUpdatedAt
-			}
+		rep.RowsChanged += pl.changed
+		rep.OrphanContracts += pl.orphans
+		total.see(pl.newest)
+		// A rebuild from raw files (no rawDir to write) saves no watermark:
+		// raw directories written before T-014 are in id order.
+		mark := total.newest
+		if rawDir == "" {
+			mark = nil
 		}
-		slog.InfoContext(ctx, "ingest page", slog.String("run_id", rep.RunID.String()),
-			slog.Int("offset", p.Offset), slog.Int("rows", len(p.Rows)), slog.Int("changed", changed))
+		if _, err := st.Pool().Exec(ctx, progressSQL, rep.RunID, rep.RowsSeen, rep.RowsChanged, mark, orphans(d, rep.OrphanContracts)); err != nil {
+			return total.newest, fmt.Errorf("record progress: %w", err)
+		}
+		slog.InfoContext(ctx, "ingest page", slog.String("run_id", rep.RunID.String()), slog.Int("offset", p.Offset),
+			slog.Int("rows", len(p.Rows)), slog.Int("changed", pl.changed), slog.Int("rows_seen", rep.RowsSeen))
 	}
-	return watermark, nil
+	return total.newest, nil
 }
 
 // loadPage transforms one page before anything else touches it, then writes
 // the raw file (when rawDir is set) and the catalog rows. key pseudonymizes
 // the supplier documents of a page from the API; a page from raw files has
 // them pseudonymized already and gets a nil key. Writing the suppliers and
-// the awarded links does not count as a change: RowsChanged counts tenders.
-func loadPage(ctx context.Context, st *catalog.Store, d Dataset, p socrata.Page, rawDir string, key []byte) ([]catalog.Tender, int, error) {
+// the awarded links, representatives or suppliers does not count as a
+// change: RowsChanged counts tenders or contracts.
+func loadPage(ctx context.Context, st *catalog.Store, d Dataset, p socrata.Page, rawDir string, key []byte) (pageLoad, error) {
 	rows := transform(d, pseudonymize(d, p.Rows, key))
 	if rawDir != "" {
 		if err := writeRawPage(rawDir, p.Offset, rows); err != nil {
-			return nil, 0, err
+			return pageLoad{}, err
 		}
 	}
+	if d == DatasetContracts {
+		return loadContracts(ctx, st, rows)
+	}
+	return loadTenders(ctx, st, rows)
+}
+
+func loadTenders(ctx context.Context, st *catalog.Store, rows []map[string]any) (pageLoad, error) {
 	m, err := mapTenders(rows)
 	if err != nil {
-		return nil, 0, err
+		return pageLoad{}, err
 	}
 	if err := st.UpsertBuyers(ctx, m.buyers); err != nil {
-		return nil, 0, err
+		return pageLoad{}, err
 	}
 	if _, err := st.UpsertSuppliers(ctx, m.suppliers); err != nil {
-		return nil, 0, err
+		return pageLoad{}, err
 	}
 	stats, err := st.UpsertTenders(ctx, m.tenders)
 	if err != nil {
-		return nil, 0, err
+		return pageLoad{}, err
 	}
 	if err := st.LinkAwardedSuppliers(ctx, m.links); err != nil {
-		return nil, 0, err
+		return pageLoad{}, err
 	}
-	return m.tenders, stats.Inserted + stats.Updated, nil
-}
-
-// tendersQuery filters on the last-publication date, the dataset's incremental
-// watermark (data-sources.md §5), and pages by id_del_proceso. That id repeats
-// in the source (CO1.REQ.10457245 has two rows), and $offset over tied rows may
-// skip or repeat one at a page border, so the system row id breaks the ties.
-func tendersQuery(dataset string, since time.Time) socrata.Query {
-	return socrata.Query{
-		Dataset: dataset,
-		Select:  Allowlist(DatasetTenders),
-		Where:   fmt.Sprintf("fecha_de_ultima_publicaci >= '%s'", since.In(bogota).Format(floatingLayout)),
-		Order:   "id_del_proceso,:id",
+	pl := pageLoad{changed: stats.Inserted + stats.Updated}
+	for _, t := range m.tenders {
+		pl.see(t.SourceUpdatedAt)
 	}
+	return pl, nil
 }
 
 // tenderPage is a page mapped to catalog records.
@@ -274,12 +314,10 @@ func mapTenders(rows []map[string]any) (tenderPage, error) {
 		if b.BuyerID != "" {
 			m.buyers = append(m.buyers, b)
 		}
-		link := catalog.AwardedSupplier{TenderID: t.TenderID, SourceUpdatedAt: t.SourceUpdatedAt}
 		if sp, ok := awardedSupplier(row, t); ok {
 			m.suppliers = append(m.suppliers, sp)
-			link.SupplierID = sp.SupplierID
+			m.links = append(m.links, catalog.AwardedSupplier{TenderID: t.TenderID, SupplierID: sp.SupplierID, SourceUpdatedAt: t.SourceUpdatedAt})
 		}
-		m.links = append(m.links, link)
 	}
 	return m, nil
 }
