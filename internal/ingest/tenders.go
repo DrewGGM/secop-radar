@@ -2,16 +2,12 @@ package ingest
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
-	"math"
-	"net/url"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +21,8 @@ import (
 
 // Deps are the collaborators of Run. One socrata.Client must serve every
 // ingestion so that its governor bounds the total load on the source. RawDir
-// is the only raw-file root Run reads; from Config it uses only Datasets.
+// is the only raw-file root Run reads; from Config it uses only Datasets and
+// PseudonymKey, which an API run needs to keep natural suppliers.
 type Deps struct {
 	Socrata *socrata.Client
 	Catalog *catalog.Store
@@ -94,11 +91,11 @@ func Run(ctx context.Context, d Deps, o Options) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("ingest %s: %w", o.Dataset, err)
 	}
-	rawDir := ""
-	if rawRoot != "" {
-		rawDir = filepath.Join(rawRoot, string(o.Dataset), rep.RunID.String())
+	rawDir, key := "", []byte(nil)
+	if o.FromRaw == "" {
+		rawDir, key = filepath.Join(rawRoot, string(o.Dataset), rep.RunID.String()), d.Config.PseudonymKey
 	}
-	watermark, runErr := load(ctx, d.Catalog, o.Dataset, pages, rawDir, &rep)
+	watermark, runErr := load(ctx, d.Catalog, o.Dataset, pages, rawDir, key, &rep)
 	rep.Status = statusSucceeded
 	if runErr != nil {
 		// Rows arrive ordered by id, not by date, so the newest date seen
@@ -159,6 +156,8 @@ func pagesFor(ctx context.Context, d Deps, o Options) (iter.Seq2[socrata.Page, e
 		return nil, "", errors.New("an API run needs RawDir for its raw files")
 	case d.Socrata == nil || id == "":
 		return nil, "", errors.New("an API run needs the SODA client and the dataset id")
+	case len(d.Config.PseudonymKey) != platform.PseudonymKeyBytes:
+		return nil, "", errors.New("an API run needs the 32-byte pseudonym key, or it would drop every natural supplier")
 	}
 	return d.Socrata.Pages(ctx, tendersQuery(id, o.Since)), d.RawDir, nil
 }
@@ -188,13 +187,13 @@ func lockDataset(ctx context.Context, pool *pgxpool.Pool, d Dataset) (release fu
 
 // load consumes pages and returns the newest source update seen, the run's
 // watermark.
-func load(ctx context.Context, st *catalog.Store, d Dataset, pages iter.Seq2[socrata.Page, error], rawDir string, rep *Report) (*time.Time, error) {
+func load(ctx context.Context, st *catalog.Store, d Dataset, pages iter.Seq2[socrata.Page, error], rawDir string, key []byte, rep *Report) (*time.Time, error) {
 	var watermark *time.Time
 	for p, err := range pages {
 		if err != nil {
 			return watermark, err
 		}
-		tenders, changed, err := loadPage(ctx, st, d, p, rawDir)
+		tenders, changed, err := loadPage(ctx, st, d, p, rawDir, key)
 		if err != nil {
 			return watermark, fmt.Errorf("page at offset %d: %w", p.Offset, err)
 		}
@@ -212,34 +211,36 @@ func load(ctx context.Context, st *catalog.Store, d Dataset, pages iter.Seq2[soc
 }
 
 // loadPage transforms one page before anything else touches it, then writes
-// the raw file (when rawDir is set) and the catalog rows.
-func loadPage(ctx context.Context, st *catalog.Store, d Dataset, p socrata.Page, rawDir string) ([]catalog.Tender, int, error) {
-	rows := transform(d, p.Rows)
+// the raw file (when rawDir is set) and the catalog rows. key pseudonymizes
+// the supplier documents of a page from the API; a page from raw files has
+// them pseudonymized already and gets a nil key. Writing the suppliers and
+// the awarded links does not count as a change: RowsChanged counts tenders.
+func loadPage(ctx context.Context, st *catalog.Store, d Dataset, p socrata.Page, rawDir string, key []byte) ([]catalog.Tender, int, error) {
+	rows := transform(d, pseudonymize(d, p.Rows, key))
 	if rawDir != "" {
 		if err := writeRawPage(rawDir, p.Offset, rows); err != nil {
 			return nil, 0, err
 		}
 	}
-	tenders, buyers, err := mapTenders(rows)
+	m, err := mapTenders(rows)
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := st.UpsertBuyers(ctx, buyers); err != nil {
+	if err := st.UpsertBuyers(ctx, m.buyers); err != nil {
 		return nil, 0, err
 	}
-	stats, err := st.UpsertTenders(ctx, tenders)
+	if _, err := st.UpsertSuppliers(ctx, m.suppliers); err != nil {
+		return nil, 0, err
+	}
+	stats, err := st.UpsertTenders(ctx, m.tenders)
 	if err != nil {
 		return nil, 0, err
 	}
-	return tenders, stats.Inserted + stats.Updated, nil
+	if err := st.LinkAwardedSuppliers(ctx, m.links); err != nil {
+		return nil, 0, err
+	}
+	return m.tenders, stats.Inserted + stats.Updated, nil
 }
-
-// bogota is the zone of the source's floating timestamps. Colombia has had no
-// daylight saving time since 1993, so a fixed offset is exact and needs no
-// tzdata in the container.
-var bogota = time.FixedZone("COT", -5*60*60)
-
-const floatingLayout = "2006-01-02T15:04:05"
 
 // tendersQuery filters on the last-publication date, the dataset's incremental
 // watermark (data-sources.md §5), and pages by id_del_proceso. That id repeats
@@ -254,20 +255,54 @@ func tendersQuery(dataset string, since time.Time) socrata.Query {
 	}
 }
 
-func mapTenders(rows []map[string]any) ([]catalog.Tender, []catalog.Buyer, error) {
-	tenders := make([]catalog.Tender, 0, len(rows))
-	var buyers []catalog.Buyer
+// tenderPage is a page mapped to catalog records.
+type tenderPage struct {
+	tenders   []catalog.Tender
+	buyers    []catalog.Buyer
+	suppliers []catalog.Supplier
+	links     []catalog.AwardedSupplier
+}
+
+func mapTenders(rows []map[string]any) (tenderPage, error) {
+	m := tenderPage{tenders: make([]catalog.Tender, 0, len(rows)), links: make([]catalog.AwardedSupplier, 0, len(rows))}
 	for i, row := range rows {
 		t, b, err := mapTender(row)
 		if err != nil {
-			return nil, nil, fmt.Errorf("row %d: %w", i, err)
+			return tenderPage{}, fmt.Errorf("row %d: %w", i, err)
 		}
-		tenders = append(tenders, t)
+		m.tenders = append(m.tenders, t)
 		if b.BuyerID != "" {
-			buyers = append(buyers, b)
+			m.buyers = append(m.buyers, b)
 		}
+		link := catalog.AwardedSupplier{TenderID: t.TenderID, SourceUpdatedAt: t.SourceUpdatedAt}
+		if sp, ok := awardedSupplier(row, t); ok {
+			m.suppliers = append(m.suppliers, sp)
+			link.SupplierID = sp.SupplierID
+		}
+		m.links = append(m.links, link)
 	}
-	return tenders, buyers, nil
+	return m, nil
+}
+
+// awardedSupplier reads the winner of an awarded tender from a transformed
+// row: its SECOP code, which the contracts carry too, and its document in
+// the storable form transform leaves.
+func awardedSupplier(row map[string]any, t catalog.Tender) (catalog.Supplier, bool) {
+	r := sourceRow(row)
+	cols := supplierColumns[DatasetTenders]
+	code, doc := r.text("codigoproveedor"), r.text(cols.doc)
+	if t.Awarded == nil || !*t.Awarded || doc == "" || code == "" || strings.EqualFold(code, "No Definido") {
+		return catalog.Supplier{}, false
+	}
+	sp := catalog.Supplier{SupplierID: code, Kind: catalog.KindLegal, DocKey: doc}
+	if key, isPseudonym := strings.CutPrefix(doc, pseudonymPrefix); isPseudonym {
+		sp.Kind, sp.DocKey = catalog.KindNatural, key
+		return sp, true
+	}
+	if name := r.text(cols.name); name != "" && !strings.EqualFold(name, "No Definido") {
+		sp.Name = &name
+	}
+	return sp, true
 }
 
 var unspscPattern = regexp.MustCompile(`^V1\.(\d{8})$`)
@@ -310,83 +345,4 @@ func mapTender(row map[string]any) (catalog.Tender, catalog.Buyer, error) {
 		}
 	}
 	return t, b, nil
-}
-
-// sourceRow reads typed values out of a decoded SODA row, where every value
-// is a string, a json.Number or, for url columns, an object.
-type sourceRow map[string]any
-
-// text drops NUL bytes, which PostgreSQL text cannot hold.
-func (r sourceRow) text(col string) string {
-	var s string
-	switch v := r[col].(type) {
-	case string:
-		s = v
-	case json.Number:
-		s = v.String()
-	}
-	return strings.ReplaceAll(s, "\x00", "")
-}
-
-func (r sourceRow) number(col string, errs []error) (*float64, []error) {
-	s := r.text(col)
-	if s == "" {
-		return nil, errs
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
-		return nil, append(errs, fmt.Errorf("column %s is not a number", col))
-	}
-	return &f, errs
-}
-
-func (r sourceRow) integer(col string, errs []error) (*int, []error) {
-	f, errs := r.number(col, errs)
-	if f == nil {
-		return nil, errs
-	}
-	if *f != math.Trunc(*f) || math.Abs(*f) > math.MaxInt32 {
-		return nil, append(errs, fmt.Errorf("column %s is not an integer", col))
-	}
-	n := int(*f)
-	return &n, errs
-}
-
-func (r sourceRow) yesNo(col string, errs []error) (*bool, []error) {
-	var b bool
-	switch strings.ToLower(r.text(col)) {
-	case "":
-		return nil, errs
-	case "si", "sí":
-		b = true
-	case "no":
-		b = false
-	default:
-		return nil, append(errs, fmt.Errorf("column %s is neither Si nor No", col))
-	}
-	return &b, errs
-}
-
-func (r sourceRow) date(col string, errs []error) (*time.Time, []error) {
-	s := r.text(col)
-	if s == "" {
-		return nil, errs
-	}
-	t, err := time.ParseInLocation(floatingLayout, s, bogota)
-	if err != nil {
-		return nil, append(errs, fmt.Errorf("column %s is not a floating timestamp", col))
-	}
-	return &t, errs
-}
-
-// url keeps only absolute http(s) links: the value ends up in an href, and a
-// javascript: or relative URL from the source must never reach the page.
-func (r sourceRow) url(col string) string {
-	obj, _ := r[col].(map[string]any)
-	s, _ := obj["url"].(string)
-	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return ""
-	}
-	return s
 }

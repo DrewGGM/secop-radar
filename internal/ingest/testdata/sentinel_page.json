@@ -1,0 +1,50 @@
+{
+  "note": "Synthetic page for TestSentinel (ADR-0004). The document 1012345678 and the name CENTINELA DE PRUEBA NATURAL are made up; the first row awards a tender to that natural person, the second to a legal person, the third is not awarded.",
+  "sentinel_document": "1012345678",
+  "sentinel_name": "CENTINELA DE PRUEBA NATURAL",
+  "rows": [
+    {
+      "id_del_proceso": "CO1.REQ.900001",
+      "id_del_portafolio": "CO1.BDOS.900001",
+      "entidad": "ALCALDIA DE PRUEBA",
+      "nit_entidad": "891280000",
+      "codigo_entidad": "700000001",
+      "nombre_del_procedimiento": "Prestación de servicios del contratista con C.C.\u000b1.012.345.678",
+      "descripci_n_del_procedimiento": "Apoyo a la gestión; identificado con cédula\u2028de\u2028ciudadanía 1012345678 de Pasto",
+      "modalidad_de_contratacion": "Contratación directa",
+      "adjudicado": "Si",
+      "fecha_de_ultima_publicaci": "2026-11-19T08:00:00",
+      "codigoproveedor": "700000101",
+      "nit_del_proveedor_adjudicado": "1012345678",
+      "nombre_del_proveedor": "CENTINELA DE PRUEBA NATURAL"
+    },
+    {
+      "id_del_proceso": "CO1.REQ.900002",
+      "id_del_portafolio": "CO1.BDOS.900002",
+      "entidad": "ALCALDIA DE PRUEBA",
+      "nit_entidad": "891280000",
+      "codigo_entidad": "700000001",
+      "nombre_del_procedimiento": "Suministro de papelería",
+      "modalidad_de_contratacion": "Mínima cuantía",
+      "adjudicado": "Si",
+      "fecha_de_ultima_publicaci": "2026-11-19T09:00:00",
+      "codigoproveedor": "700000102",
+      "nit_del_proveedor_adjudicado": "900.123.456-7",
+      "nombre_del_proveedor": "PAPELERIA DE PRUEBA SAS"
+    },
+    {
+      "id_del_proceso": "CO1.REQ.900003",
+      "id_del_portafolio": "CO1.BDOS.900003",
+      "entidad": "ALCALDIA DE PRUEBA",
+      "nit_entidad": "891280000",
+      "codigo_entidad": "700000001",
+      "nombre_del_procedimiento": "Mantenimiento de vías",
+      "modalidad_de_contratacion": "Licitación pública",
+      "adjudicado": "No",
+      "fecha_de_ultima_publicaci": "2026-11-19T10:00:00",
+      "codigoproveedor": "No Definido",
+      "nit_del_proveedor_adjudicado": "No Definido",
+      "nombre_del_proveedor": "No Definido"
+    }
+  ]
+}

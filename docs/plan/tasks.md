@@ -320,13 +320,13 @@ Ninguna tarea de M3 en adelante empieza antes de cerrar este hito.
 - **Interfaces:**
   - *Produce:* `catalog.SupplierKind` con `catalog.KindLegal`, `catalog.KindNatural` · `catalog.Supplier{SupplierID string; Kind catalog.SupplierKind; DocKey string; Name *string; IsSME *bool; Department *string}` · `(*catalog.Store).UpsertSuppliers(ctx context.Context, ss []catalog.Supplier) (catalog.UpsertStats, error)` · `ingest.NormalizeDoc(s string) string` · `ingest.ClassifySupplier(docType, docNumber string) catalog.SupplierKind` · `ingest.Pseudonymize(key []byte, label, docType, docNumber string) string` · `ingest.RepID(key []byte, docNumber string) (string, bool)` · campo `platform.Config.PseudonymKey []byte` (32 bytes, solo exigido por `ingest`)
 - **Hecho cuando:**
-  - [ ] `0004` crea `supplier` según architecture.md §6 y añade `tender.awarded_supplier_id text NULL`.
-  - [ ] Tabla de casos de `ClassifySupplier` (NIT de 9 dígitos con 8 o 9, con y sin dígito de verificación, con puntos; cédula; tipo vacío; "No Definido"; NIT de 10 dígitos) y propiedad: todo documento que no cumple la regla es `KindNatural`.
-  - [ ] `Pseudonymize` es determinista, produce 64 hexadecimales y difiere entre las etiquetas `"nat"` y `"rep"`; `RepID` devuelve `false` para `0`, `No Definido` y menos de 5 dígitos.
-  - [ ] `Allowlist(DatasetTenders)` incluye ya `nit_del_proveedor_adjudicado` y `nombre_del_proveedor`; el adjudicado se transforma y se guarda en `supplier` y en `tender.awarded_supplier_id`.
-  - [ ] `TestSentinel`: una página con el documento `1012345678` y su nombre, ingerida, deja cero apariciones en todas las columnas de texto de la base, en `RADAR_RAW_DIR` y en la salida de registros capturada.
+  - [x] `0004` crea `supplier` según architecture.md §6 y añade `tender.awarded_supplier_id text NULL`.
+  - [x] Tabla de casos de `ClassifySupplier` (NIT de 9 dígitos con 8 o 9, con y sin dígito de verificación, con puntos; cédula; tipo vacío; "No Definido"; NIT de 10 dígitos) y propiedad: todo documento que no cumple la regla es `KindNatural`.
+  - [x] `Pseudonymize` es determinista, produce 64 hexadecimales y difiere entre las etiquetas `"nat"` y `"rep"`; `RepID` devuelve `false` para `0`, `No Definido` y menos de 5 dígitos.
+  - [x] `Allowlist(DatasetTenders)` incluye ya `nit_del_proveedor_adjudicado` y `nombre_del_proveedor`; el adjudicado se transforma y se guarda en `supplier` y en `tender.awarded_supplier_id`.
+  - [x] `TestSentinel`: una página con el documento `1012345678` y su nombre, ingerida, deja cero apariciones en todas las columnas de texto de la base, en `RADAR_RAW_DIR` y en la salida de registros capturada.
   - [ ] `radar ingest classify-sample --n 200` muestra en pantalla (sin escribir en disco) 200 proveedores clasificados como jurídicos con su nombre; la revisión manual y la tasa de error quedan en `docs/measurements/T-013-nit.md` con la línea `A-8: verdadero|falso`.
-  - [ ] `serve` arranca sin `RADAR_PSEUDONYM_KEY`; `ingest` termina con error si falta o no tiene 32 bytes.
+  - [x] `serve` arranca sin `RADAR_PSEUDONYM_KEY`; `ingest` termina con error si falta o no tiene 32 bytes.
 - **Verificar:** `go test -count=1 ./internal/ingest/ -run 'TestClassify|TestPseudonymize|TestRepID|TestSentinel|TestAllowlist' && go test -tags integration -count=1 ./internal/ingest/... && grep -q 'A-8:' docs/measurements/T-013-nit.md`
 - **Fuera de alcance:** representantes legales y contratos (T-014); lista de supresión (T-019).
 - **Riesgo → mitigación:** A-8 falla → la regla se endurece (lista de exclusión por prefijo o tipo) y se repite la muestra antes de T-014.

@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -44,6 +45,10 @@ type Config struct {
 	// CloudflareAccountID and CloudflareAPIToken reach Workers AI; never logged.
 	CloudflareAccountID string
 	CloudflareAPIToken  string
+	// PseudonymKey is the 32-byte HMAC key of ADR-0004 §4. Load leaves it
+	// nil, because serve must not read it; the ingestion commands that call
+	// the API fill it with LoadPseudonymKey. Never logged.
+	PseudonymKey []byte
 }
 
 const (
@@ -62,7 +67,12 @@ const (
 	envEmbedModel    = "RADAR_EMBED_MODEL"
 	envCFAccountID   = "RADAR_CF_ACCOUNT_ID"
 	envCFAPIToken    = "RADAR_CF_API_TOKEN" //nolint:gosec // a variable name, not a credential
+
+	envPseudonymKey = "RADAR_PSEUDONYM_KEY"
 )
+
+// PseudonymKeyBytes is the length of RADAR_PSEUDONYM_KEY once decoded.
+const PseudonymKeyBytes = 32
 
 const (
 	defaultSocrataBaseURL = "https://www.datos.gov.co"
@@ -243,6 +253,22 @@ func validateDeployment(d string) error {
 		return nil
 	}
 	return fmt.Errorf("%s=%q no es válido; valores válidos: lab, demo", envDeployment, d)
+}
+
+// LoadPseudonymKey reads RADAR_PSEUDONYM_KEY, 32 bytes in hexadecimal
+// (openssl rand -hex 32), and fails if it is missing or malformed. It is
+// separate from Load so that only the commands that pseudonymize read it.
+// The error never echoes the value.
+func LoadPseudonymKey() ([]byte, error) {
+	v := os.Getenv(envPseudonymKey)
+	if v == "" {
+		return nil, fmt.Errorf("falta %s (%d bytes en hexadecimal; openssl rand -hex %d)", envPseudonymKey, PseudonymKeyBytes, PseudonymKeyBytes)
+	}
+	key, err := hex.DecodeString(v)
+	if err != nil || len(key) != PseudonymKeyBytes {
+		return nil, fmt.Errorf("%s debe tener %d bytes en hexadecimal (%d caracteres; openssl rand -hex %d)", envPseudonymKey, PseudonymKeyBytes, 2*PseudonymKeyBytes, PseudonymKeyBytes)
+	}
+	return key, nil
 }
 
 func parseSnapshot(v string) (*time.Time, error) {

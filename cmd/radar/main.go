@@ -38,6 +38,12 @@ subcomandos:
             indexa el objeto y la descripción de los contratos, sin
             archivos crudos; retoma desde la marca de agua de la última
             ejecución y vuelve a leer los contratos sin fecha
+            (estas dos formas exigen RADAR_PSEUDONYM_KEY; --from-raw no,
+            porque los archivos crudos ya guardan los seudónimos)
+  ingest    classify-sample [--n <proveedores>]
+            muestra en pantalla, sin escribir en disco, el nombre de los
+            primeros proveedores adjudicados que la regla de ADR-0004
+            clasifica como persona jurídica, para revisarlos a mano
   index     indexa el título y la descripción de los procesos para la
             búsqueda léxica
   embed     --provider (tei | workersai) [--batch <textos>] [--dump-full <ruta>]
@@ -104,6 +110,9 @@ func noArgs(a action) func([]string) (action, error) {
 }
 
 func parseIngest(args []string) (action, error) {
+	if len(args) > 0 && args[0] == "classify-sample" {
+		return parseClassifySample(args[1:])
+	}
 	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dataset := fs.String("dataset", "", "conjunto que se ingiere")
@@ -134,6 +143,19 @@ func parseIngest(args []string) (action, error) {
 		o.Since = t
 	}
 	return func(cfg platform.Config) error { return runIngest(cfg, o) }, nil
+}
+
+func parseClassifySample(args []string) (action, error) {
+	fs := flag.NewFlagSet("classify-sample", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	n := fs.Int("n", 200, "proveedores jurídicos que se muestran")
+	if err := fs.Parse(args); err != nil {
+		return nil, fmt.Errorf("ingest classify-sample: %w", err)
+	}
+	if fs.NArg() > 0 || *n < 1 {
+		return nil, errors.New("ingest classify-sample: solo admite --n con un número positivo")
+	}
+	return func(cfg platform.Config) error { return classifySample(cfg, *n, os.Stdout) }, nil
 }
 
 func textsOnlyAction(dataset, since, fromRaw string) (action, error) {
@@ -225,6 +247,14 @@ func runIngest(cfg platform.Config, o ingest.Options) error {
 	if cfg.Snapshot != nil {
 		return errSnapshotIngest
 	}
+	// A rebuild from raw files needs no key: they keep the pseudonyms.
+	if o.FromRaw == "" {
+		key, err := platform.LoadPseudonymKey()
+		if err != nil {
+			return fmt.Errorf("ingest: %w", err)
+		}
+		cfg.PseudonymKey = key
+	}
 	return withDB(cfg, func(ctx context.Context, pool *pgxpool.Pool) error {
 		rep, err := ingest.Run(ctx, ingest.Deps{
 			Socrata: socrata.New(socrata.Options{BaseURL: cfg.SocrataBaseURL, AppToken: cfg.SocrataAppToken}),
@@ -245,6 +275,11 @@ func runContractTexts(cfg platform.Config) error {
 	if cfg.Snapshot != nil {
 		return errSnapshotIngest
 	}
+	// No supplier column is read here yet, but every ingestion from the API
+	// demands the key (ADR-0004 §4): T-014 adds them to this same dataset.
+	if _, err := platform.LoadPseudonymKey(); err != nil {
+		return fmt.Errorf("ingest: %w", err)
+	}
 	return withDB(cfg, func(ctx context.Context, pool *pgxpool.Pool) error {
 		rep, err := ingest.RunContractTexts(ctx, ingest.Deps{
 			Socrata: socrata.New(socrata.Options{BaseURL: cfg.SocrataBaseURL, AppToken: cfg.SocrataAppToken}),
@@ -264,6 +299,18 @@ func runContractTexts(cfg platform.Config) error {
 			slog.Int("object_empty", rep.ObjectEmpty), slog.Any("object_chars", rep.ObjectChars), slog.Any("object_words", rep.ObjectWords))
 		return err
 	})
+}
+
+func classifySample(cfg platform.Config, n int, w io.Writer) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	client := socrata.New(socrata.Options{BaseURL: cfg.SocrataBaseURL, AppToken: cfg.SocrataAppToken})
+	st, err := ingest.ClassifySample(ctx, client, cfg.Datasets[string(ingest.DatasetTenders)], n, w)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "\n%d proveedores adjudicados con documento leídos, %d clasificados como persona jurídica\n", st.Seen, st.Legal)
+	return err
 }
 
 func index(cfg platform.Config) error {

@@ -6,6 +6,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"secop-radar/internal/catalog"
+	"secop-radar/internal/search"
 )
 
 func TestScrubTextReplacesDocuments(t *testing.T) {
@@ -55,6 +58,46 @@ func TestScrubTextReplacesDocuments(t *testing.T) {
 	}
 }
 
+// TestScrubTextCatchesWhatNormalizingUncovers covers Q-33 and its kin: text
+// that search.NormalizeText or the index's unaccent would turn into a plain
+// document number must be scrubbed before.
+func TestScrubTextCatchesWhatNormalizingUncovers(t *testing.T) {
+	cases := map[string]string{
+		"C.C.\v1.012.345.678 de Pasto":           "C.C.\v[DOC] de Pasto",
+		"C.C.\u20281012345678":                   "C.C.\u2028[DOC]",
+		"cédula\u2029de\u2029ciudadanía 7654321": "cédula\u2029de\u2029ciudadanía [DOC]",
+		"C.\vC. 1012345678":                      "C.\vC. [DOC]",
+		"C..C.. 1012345678":                      "C..C.. [DOC]",
+		"C.C. \t\u2028 1012345678":               "C.C. \t\u2028 [DOC]",
+		"C.C. 1\v012\v345\v678 fin":              "C.C. [DOC] fin",
+		"C.C. 1..012..345..678":                  "C.C. [DOC]",
+		"C.C. 1  012  345  678":                  "C.C. [DOC]",
+		"NIT 900123456\u2028-\u20287":            "NIT [DOC]",
+		"C.C. 1.012.345.678\v120 días":           "C.C. [DOC]\v120 días",
+		// Lower-casing turns "İ" into "i"; unaccent turns full-width digits
+		// into ASCII ones.
+		"documento de İdentidad 1012345678": "documento de İdentidad [DOC]",
+		"İdentificación 1012345678":         "İdentificación [DOC]",
+		"NİT 900123456":                     "NİT [DOC]",
+		"cédula de cİudadanía 1012345678":   "cédula de cİudadanía [DOC]",
+		"C.C. １０１２３４５６７８ fin":               "C.C. [DOC] fin",
+		"C.C. １.０１２.３４５.６７８":                "C.C. [DOC]",
+		// Grave accents typed for acute ones.
+		"cèdula 1012345678":         "cèdula [DOC]",
+		"identificaciòn 1012345678": "identificaciòn [DOC]",
+		// Connectors seen in the wild.
+		"C.C.-1012345678":    "C.C.-[DOC]",
+		"C.C.,1012345678":    "C.C.,[DOC]",
+		"C . C . 1012345678": "C . C . [DOC]",
+		"NIT-900123456-7":    "NIT-[DOC]",
+	}
+	for in, want := range cases {
+		if got := ScrubText(in); got != want {
+			t.Errorf("ScrubText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestScrubTextKeepsOtherNumbers(t *testing.T) {
 	for _, in := range []string{
 		"CEDULA CATASTRAL No. 01-02-0003-0004-000",
@@ -76,7 +119,7 @@ func TestScrubTextKeepsOtherNumbers(t *testing.T) {
 var scrubTokens = []string{
 	"C.C.", "CC", "cc", "c", "cédula", "CEDULA DE CIUDADANÍA", "NIT", "nit", "documento", "identificación",
 	"No.", "N°", "nº", "número", "Núm.", " ", "  ", "\u00a0", "'", "\u2019", ".", ",", "-", " - ", ":", "#", "\n",
-	"[DOC]", "(", ")", "Ciudadania",
+	"[DOC]", "(", ")", "Ciudadania", "\v", "\u2028", "\u2029", "\t", "\x00", "..", "''", "İ", "NİT", "１２３４５６７", "\u200b",
 	"1", "12", "123", "12345", "1234567", "1.012.345.678", "900123456-7", "12345678901", "123456789012345",
 	"abc", "de", "é", "Í",
 }
@@ -89,10 +132,22 @@ func TestScrubTextIsIdempotent(t *testing.T) {
 			b.WriteString(scrubTokens[rng.IntN(len(scrubTokens))])
 		}
 		s := b.String()
-		once := ScrubText(s)
-		if twice := ScrubText(once); twice != once {
-			t.Fatalf("ScrubText not idempotent on %q: once %q, twice %q", s, once, twice)
-		}
+		checkScrubbed(t, s)
+	}
+}
+
+// checkScrubbed asserts the two properties the stored and the indexed text
+// rely on: scrubbing again changes nothing, and neither does scrubbing the
+// normalized form that search indexes (Q-33).
+func checkScrubbed(t *testing.T, s string) {
+	t.Helper()
+	once := ScrubText(s)
+	if twice := ScrubText(once); twice != once {
+		t.Fatalf("ScrubText not idempotent on %q: once %q, twice %q", s, once, twice)
+	}
+	n := search.NormalizeText(once)
+	if again := ScrubText(n); again != n {
+		t.Fatalf("normalizing ScrubText(%q) uncovers a document: %q scrubs to %q", s, n, again)
 	}
 }
 
@@ -100,12 +155,7 @@ func FuzzScrubText(f *testing.F) {
 	for _, s := range scrubTokens {
 		f.Add(s + " 1.012.345.678 " + s)
 	}
-	f.Fuzz(func(t *testing.T, s string) {
-		once := ScrubText(s)
-		if twice := ScrubText(once); twice != once {
-			t.Fatalf("ScrubText not idempotent on %q: once %q, twice %q", s, once, twice)
-		}
-	})
+	f.Fuzz(checkScrubbed)
 }
 
 func TestTransformKeepsOnlyAllowlistedColumns(t *testing.T) {
@@ -166,5 +216,143 @@ func TestRecordedPageHasNoDocumentAfterTransform(t *testing.T) {
 		if strings.Contains(string(b), "098.765.432") {
 			t.Errorf("row %d keeps the injected document: %s", i, b)
 		}
+	}
+}
+
+func TestTransformDropsInvisibleCharactersBeforeScrubbing(t *testing.T) {
+	for _, mark := range []string{"\x00", "\u200b", "\u00ad", "\ufeff"} {
+		rows := []map[string]any{{"nombre_del_procedimiento": "Contrato C.C. 1012" + mark + "345678 x"}}
+		if got := transform(DatasetTenders, rows)[0]["nombre_del_procedimiento"]; got != "Contrato C.C. [DOC] x" {
+			t.Errorf("title = %q; %q inside the number must not hide it from the scrub", got, mark)
+		}
+	}
+}
+
+func TestTransformFoldsFullWidthBeforeScrubbing(t *testing.T) {
+	rows := []map[string]any{{"nombre_del_procedimiento": "ＣＥＤＵＬＡ　１０１２３４５６７８ y ＣＣ 1012345678"}}
+	if got := transform(DatasetTenders, rows)[0]["nombre_del_procedimiento"]; got != "CEDULA　[DOC] y CC [DOC]" {
+		t.Errorf("title = %q; a full-width keyword must be recognized as the index will read it", got)
+	}
+}
+
+func TestTransformScrubsTheLegalSupplierName(t *testing.T) {
+	rows := []map[string]any{tenderSupplierRow("900123456", "OBRAS DE C.C. 1012345678 SAS")}
+	if got := transform(DatasetTenders, rows)[0]["nombre_del_proveedor"]; got != "OBRAS DE C.C. [DOC] SAS" {
+		t.Errorf("name = %q, want the document scrubbed", got)
+	}
+}
+
+func TestNormalizeDoc(t *testing.T) {
+	cases := map[string]string{
+		"900.123.456-7":           "900123456",
+		"900123456 - 7":           "900123456",
+		"900123456\u00a0-\u00a07": "900123456",
+		"9001234567":              "9001234567",
+		" 1.012.345.678 ":         "1012345678",
+		"900-123-456":             "900123456",
+		"pa123456":                "PA123456",
+		"9９00123456":              "9900123456",
+		"No Definido":             "NODEFINIDO",
+		"":                        "",
+	}
+	for in, want := range cases {
+		if got := NormalizeDoc(in); got != want {
+			t.Errorf("NormalizeDoc(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestClassifySupplier(t *testing.T) {
+	cases := []struct {
+		docType, doc string
+		want         catalog.SupplierKind
+	}{
+		{"NIT", "900123456", catalog.KindLegal},
+		{"NIT", "800123456", catalog.KindLegal},
+		{"Nit", "900123456-7", catalog.KindLegal},
+		{" NIT ", "900.123.456-7", catalog.KindLegal},
+		{"NIT", "900.123.456", catalog.KindLegal},
+		{"NIT", "700123456", catalog.KindNatural},
+		{"NIT", "9001234567", catalog.KindNatural},
+		{"NIT", "90012345", catalog.KindNatural},
+		{"NIT", "1012345678", catalog.KindNatural},
+		{"NIT", "80123456-3", catalog.KindNatural},
+		{"Cédula de Ciudadanía", "900123456", catalog.KindNatural},
+		{"Cédula de Ciudadanía", "1012345678", catalog.KindNatural},
+		{"", "900123456", catalog.KindNatural},
+		{"No Definido", "900123456", catalog.KindNatural},
+		{"NIT", "No Definido", catalog.KindNatural},
+		{"NIT", "", catalog.KindNatural},
+		{"NIT", "9OO123456", catalog.KindNatural},
+	}
+	for _, tc := range cases {
+		if got := ClassifySupplier(tc.docType, tc.doc); got != tc.want {
+			t.Errorf("ClassifySupplier(%q, %q) = %s, want %s", tc.docType, tc.doc, got, tc.want)
+		}
+	}
+}
+
+// docTokens build random documents and types for the deny-by-default
+// property.
+var docTokens = []string{"9", "8", "0", "1", "123", "456", ".", "-", " ", "\u00a0", "A", "No Definido", "NIT", "nit", "CC"}
+
+func TestClassifySupplierDeniesByDefault(t *testing.T) {
+	rng := rand.New(rand.NewPCG(8, 13)) //nolint:gosec // a fixed seed keeps failures reproducible
+	random := func() string {
+		var b strings.Builder
+		for range rng.IntN(14) {
+			b.WriteString(docTokens[rng.IntN(len(docTokens))])
+		}
+		return b.String()
+	}
+	for range 50000 {
+		docType, doc := random(), random()
+		n := NormalizeDoc(doc)
+		follows := strings.EqualFold(strings.TrimSpace(docType), "NIT") && len(n) == 9 && strings.Trim(n, "0123456789") == "" && (n[0] == '8' || n[0] == '9')
+		if got := ClassifySupplier(docType, doc); got != catalog.KindNatural && !follows {
+			t.Fatalf("ClassifySupplier(%q, %q) = %s, but the document does not follow the rule", docType, doc, got)
+		}
+	}
+}
+
+var testKey = []byte("0123456789abcdef0123456789abcdef")
+
+var hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func TestPseudonymize(t *testing.T) {
+	a := Pseudonymize(testKey, labelNatural, "Cédula de Ciudadanía", "1.012.345.678")
+	if !hex64.MatchString(a) {
+		t.Fatalf("Pseudonymize = %q, want 64 hexadecimal characters", a)
+	}
+	if b := Pseudonymize(testKey, labelNatural, "Cédula de Ciudadanía", "1012345678"); b != a {
+		t.Errorf("Pseudonymize is not determined by the normalized document: %q and %q", a, b)
+	}
+	others := []string{
+		Pseudonymize(testKey, labelRep, "Cédula de Ciudadanía", "1012345678"),
+		Pseudonymize(testKey, labelNatural, "NIT", "1012345678"),
+		Pseudonymize(testKey, labelNatural, "Cédula de Ciudadanía", "1012345679"),
+		Pseudonymize([]byte("another key of thirty-two bytes!"), labelNatural, "Cédula de Ciudadanía", "1012345678"),
+		// The separators keep a part from sliding into the next one.
+		Pseudonymize(testKey, labelNatural+"c", "édula de Ciudadanía", "1012345678"),
+	}
+	for i, o := range others {
+		if o == a {
+			t.Errorf("variant %d hashes like the original", i)
+		}
+	}
+}
+
+func TestRepID(t *testing.T) {
+	for _, filler := range []string{"0", "No Definido", "1234", "12.34", "", "N/A"} {
+		if id, ok := RepID(testKey, filler); ok || id != "" {
+			t.Errorf("RepID(%q) = %q, %v; a filler makes no representative", filler, id, ok)
+		}
+	}
+	id, ok := RepID(testKey, "52.345.678")
+	if !ok || !hex64.MatchString(id) {
+		t.Fatalf("RepID = %q, %v; want a 64-hex id", id, ok)
+	}
+	if id == Pseudonymize(testKey, labelNatural, "", "52345678") {
+		t.Error("a representative's id must differ from the pseudonym of the same person as a contractor")
 	}
 }

@@ -35,6 +35,7 @@ func setValidEnv(t *testing.T) {
 	t.Setenv(envEmbedModel, "")
 	t.Setenv(envCFAccountID, "")
 	t.Setenv(envCFAPIToken, "")
+	t.Setenv(envPseudonymKey, "")
 	for _, d := range datasetVars {
 		t.Setenv(d.env, d.fallback)
 	}
@@ -275,6 +276,33 @@ func TestLoadNeverEchoesSourceSecrets(t *testing.T) {
 	for _, secret := range []string{"s3cr3t-pw", "s3cr3t-token", "s3cr3t-cf"} {
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("error leaks %q: %q", secret, err)
+		}
+	}
+}
+
+func TestLoadIgnoresPseudonymKey(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv(envPseudonymKey, "not a key")
+	cfg, err := Load()
+	if err != nil || cfg.PseudonymKey != nil {
+		t.Fatalf("Load = %v, %v; serve must start whatever the key holds, and without reading it", cfg.PseudonymKey, err)
+	}
+}
+
+func TestLoadPseudonymKey(t *testing.T) {
+	t.Setenv(envPseudonymKey, strings.Repeat("0f", 32))
+	if key, err := LoadPseudonymKey(); err != nil || len(key) != 32 || key[0] != 0x0f {
+		t.Fatalf("LoadPseudonymKey = %v, %v; want the 32 decoded bytes", key, err)
+	}
+	secret := strings.Repeat("5ec7", 15)
+	for _, v := range []string{"", strings.Repeat("ab", 31), strings.Repeat("ab", 33), strings.Repeat("zz", 32), secret} {
+		t.Setenv(envPseudonymKey, v)
+		key, err := LoadPseudonymKey()
+		if err == nil || key != nil {
+			t.Fatalf("LoadPseudonymKey with %d characters = %v, %v; want an error", len(v), key, err)
+		}
+		if msg := err.Error(); !strings.Contains(msg, envPseudonymKey) || (v != "" && strings.Contains(msg, v)) {
+			t.Errorf("error %q must name the variable and never echo the key", msg)
 		}
 	}
 }

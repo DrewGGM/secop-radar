@@ -17,11 +17,12 @@ const (
 	DatasetSuppliers Dataset = "suppliers"
 )
 
-// allowlists are the columns of docs/data-sources.md §4 that need no
-// transformation. The starred columns (supplier documents, names and legal
-// representatives) join in T-013 together with their pseudonymization, so
-// they cannot reach the system before the code that protects them exists.
-// Changing a list requires changing ADR-0004.
+// allowlists are the columns of docs/data-sources.md §4. A starred column
+// (supplier documents, names and legal representatives) joins a list only
+// together with the transformation that protects it (supplierColumns), so it
+// cannot reach the system before that code exists: the tenders list is
+// complete, the other datasets get theirs in T-014 and T-028. Changing a list
+// requires changing ADR-0004.
 var allowlists = map[Dataset][]string{
 	DatasetContracts: {
 		"id_contrato", "referencia_del_contrato", "proceso_de_compra", "estado_contrato",
@@ -44,6 +45,7 @@ var allowlists = map[Dataset][]string{
 		"numero_de_lotes", "adjudicado", "id_adjudicacion", "fecha_adjudicacion",
 		"valor_total_adjudicacion", "codigo_principal_de_categoria", "categorias_adicionales",
 		"tipo_de_contrato", "subtipo_de_contrato", "urlproceso", "codigoproveedor",
+		"nit_del_proveedor_adjudicado", "nombre_del_proveedor",
 	},
 	DatasetBids: {
 		"id_procedimiento", "fecha_publicaci_n", "nit_entidad", "codigo_entidad", "codigo_proveedor",

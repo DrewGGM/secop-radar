@@ -118,6 +118,7 @@ var since = time.Date(2026, 11, 18, 5, 0, 0, 0, time.UTC)
 func deps(pool *pgxpool.Pool, client *socrata.Client, rawDir string) Deps {
 	d := Deps{Socrata: client, Catalog: catalog.NewStore(pool), RawDir: rawDir}
 	d.Config.Datasets = map[string]string{"tenders": "p6dx-8zbt"}
+	d.Config.PseudonymKey = testKey
 	return d
 }
 

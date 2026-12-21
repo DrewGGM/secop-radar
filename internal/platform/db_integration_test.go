@@ -125,6 +125,7 @@ func TestMigrateCreatesTablesAndExtensions(t *testing.T) {
 			"method text", "base_price numeric", "published_at timestamp with time zone",
 			"bids_due_at timestamp with time zone", "unspsc text", "unique_bidders integer",
 			"awarded boolean", "url text", "source_updated_at timestamp with time zone", "row_hash bytea",
+			"awarded_supplier_id text",
 		},
 	}
 	for table, cols := range want {
