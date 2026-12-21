@@ -286,11 +286,11 @@ Por defecto, ninguna tarea toca `docs/prd.md`, `docs/architecture.md`, `docs/dat
 - **Interfaces:**
   - *Produce:* `python -m radar_eval.datasets check <conjunto> [--require-complete]` · `radar_eval.runs.register(dataset, split, variants, reason) -> None` (lanza error en la cuarta ejecución de prueba) · `python -m radar_eval.recall --dataset recall --split <dev|test> --corpus <100k|full> [--record] [--min <x>]` · `eval/ablations.yaml` con filas `id`, `variant`, `datasets`, `where`
 - **Hecho cuando:**
-  - [ ] Proyecto `uv` con ruff, mypy estricto, pytest e hypothesis; trabajos `lint` y `unit` de CI ejecutan sus comandos.
-  - [ ] `datasets check` falla si falta `protocol.md`, si `dataset.json` no declara instantánea y particiones, o si una consulta está en dos particiones.
-  - [ ] `test_runs.py`: la cuarta ejecución de prueba de un conjunto se rechaza.
+  - [x] Proyecto `uv` con ruff, mypy estricto, pytest e hypothesis; trabajos `lint` y `unit` de CI ejecutan sus comandos.
+  - [x] `datasets check` falla si falta `protocol.md`, si `dataset.json` no declara instantánea y particiones, o si una consulta está en dos particiones.
+  - [x] `test_runs.py`: la cuarta ejecución de prueba de un conjunto se rechaza.
   - [ ] Conjunto `recall` con 900 textos fuera del corpus de 100.000 y 100 consultas cortas, semilla fija, partición 200/800, protocolo escrito.
-  - [ ] `exact_knn` calcula los 10 vecinos exactos desde el archivo de `--dump-full`; `recall` consulta `GET /v1/contracts?variant=dense` y compara por `text_id`.
+  - [x] `exact_knn` calcula los 10 vecinos exactos desde el archivo de `--dump-full`; `recall` consulta `GET /v1/contracts?variant=dense` y compara por `text_id`.
   - [ ] Recall@10 de `dense`, `dense_bin_only` y `dense_half_hnsw` en desarrollo y una ejecución de prueba de `dense`, registrados en `results.json` y `runs.jsonl`, con desglose por longitud de consulta.
   - [ ] ADR-0003 actualizada con el resultado y la decisión de dimensión (256 o alternativa A/B/C); índice de ADR al día.
 - **Verificar:** `uv run --project eval pytest eval/tests -q && uv run --project eval python -m radar_eval.datasets check recall && jq -e '[.rows[] | select(.dataset=="recall" and .split=="test")] | length >= 1' eval/results/results.json`
