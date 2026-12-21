@@ -65,6 +65,7 @@ const (
 	// A session lock dies with its connection, so a crashed run never leaves
 	// the dataset locked.
 	tryLockSQL = `SELECT pg_try_advisory_lock(hashtextextended('radar.ingest.' || $1, 0))`
+	unlockSQL  = `SELECT pg_advisory_unlock(hashtextextended('radar.ingest.' || $1, 0))`
 	// While the lock is held no other run of the dataset is alive, so a row
 	// still 'running' belongs to a process that died before recording its end.
 	closeAbandonedSQL = `UPDATE ingest_run SET status = 'failed', finished_at = now(), failure_reason = 'abandoned'
@@ -188,12 +189,16 @@ func lockDataset(ctx context.Context, pool *pgxpool.Pool, d Dataset) (release fu
 		conn.Release()
 		return nil, errBusy
 	}
-	// Closing the session drops the lock even if the context is cancelled;
-	// returning the connection to the pool would keep it locked.
+	// The lock is released before the session closes: the server notices a
+	// closed connection only later, and a run started right after this one
+	// would find the dataset still locked. Closing the session drops the
+	// lock anyway if the unlock fails; returning the connection to the pool
+	// would keep it locked.
 	return func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 		defer cancel()
-		_ = conn.Hijack().Close(cctx) // the session is discarded either way
+		_, _ = conn.Exec(cctx, unlockSQL, string(d)) // closing the session below releases it too
+		_ = conn.Hijack().Close(cctx)                // the session is discarded either way
 	}, nil
 }
 
