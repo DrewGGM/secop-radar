@@ -24,7 +24,7 @@ La columna de procesos no tiene tipo de documento: se llama «NIT del proveedor 
 
 ## Revisión manual
 
-Los 200 nombres se revisaron uno por uno en la pantalla al ejecutar la tarea, el 2026-12-20, juzgando si cada uno nombra a una persona natural (nombre de pila y apellidos) o a una organización. Los nombres no se copian aquí: no hace falta para la cifra y la revisión se hizo sobre la pantalla.
+Revisión provisional, hecha en la pantalla al ejecutar la tarea el 2026-12-20; revisión pendiente del autor. Cada uno de los 200 nombres se juzgó según si nombra a una persona natural (nombre de pila y apellidos) o a una organización. Los nombres no se copian aquí: no hace falta para la cifra y la revisión se hace sobre la pantalla. La tabla es la de la revisión provisional.
 
 | Juicio | Proveedores |
 |---|---|

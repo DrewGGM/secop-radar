@@ -326,7 +326,7 @@ Ninguna tarea de M3 en adelante empieza antes de cerrar este hito.
   - [x] `Allowlist(DatasetTenders)` incluye ya `nit_del_proveedor_adjudicado` y `nombre_del_proveedor`; el adjudicado se transforma y se guarda en `supplier` y en `tender.awarded_supplier_id`.
   - [x] `TestSentinel`: una página con el documento `1012345678` y su nombre, ingerida, deja cero apariciones en todas las columnas de texto de la base, en `RADAR_RAW_DIR` y en la salida de registros capturada.
   - [ ] `radar ingest classify-sample --n 200` muestra en pantalla (sin escribir en disco) 200 proveedores clasificados como jurídicos con su nombre; la revisión manual y la tasa de error quedan en `docs/measurements/T-013-nit.md` con la línea `A-8: verdadero|falso`.
-  - [x] `serve` arranca sin `RADAR_PSEUDONYM_KEY`; `ingest` termina con error si falta o no tiene 32 bytes.
+  - [x] `serve` arranca sin `RADAR_PSEUDONYM_KEY`; `ingest` termina con error si falta o no tiene 32 bytes (salvo `--from-raw`, que no llama a la API y no la usa: Q-41).
 - **Verificar:** `go test -count=1 ./internal/ingest/ -run 'TestClassify|TestPseudonymize|TestRepID|TestSentinel|TestAllowlist' && go test -tags integration -count=1 ./internal/ingest/... && grep -q 'A-8:' docs/measurements/T-013-nit.md`
 - **Fuera de alcance:** representantes legales y contratos (T-014); lista de supresión (T-019).
 - **Riesgo → mitigación:** A-8 falla → la regla se endurece (lista de exclusión por prefijo o tipo) y se repite la muestra antes de T-014.
